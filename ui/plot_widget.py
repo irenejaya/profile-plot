@@ -472,12 +472,12 @@ class ProfilePlotWidget(QWidget):
         t = (chainage - xs[a]) / (xs[b] - xs[a]) if xs[b] > xs[a] else 0.0
         return float(va + t * (vb - va))
 
-    def snap_to_curve(self, px, py, snap=True):
+    def snap_to_curve(self, px, py, snap=True, tolerance=CURVE_SNAP_PX):
         """(chainage, elevation, series) for pixel (px, py).  When a drawn
-        curve is within CURVE_SNAP_PX vertically, the elevation is that
-        curve's value and ``series`` is the curve; otherwise the point is
-        free (``series`` is None).  One lookup per curve: cheap enough for
-        every mouse move."""
+        curve is within ``tolerance`` pixels vertically, the elevation is
+        that curve's value and ``series`` is the curve; otherwise the point
+        is free (``series`` is None).  One lookup per curve: cheap enough
+        for every mouse move."""
         ch, y = self._to_data(px, py)
         best = None
         if snap:
@@ -489,11 +489,21 @@ class ProfilePlotWidget(QWidget):
                     continue
                 _, vy = self._to_px(ch, v)
                 d = abs(vy - py)
-                if d <= CURVE_SNAP_PX and (best is None or d < best[0]):
+                if d <= tolerance and (best is None or d < best[0]):
                     best = (d, v, series)
         if best is not None:
             return ch, best[1], best[2]
         return ch, y, None
+
+    def crosshair_point(self, px, py):
+        """The crosshair always sits on a plotted line: at the pointer's
+        chainage, the line nearest to the pointer vertically.  Returns
+        (chainage, elevation, series); series is None (elevation NaN) only
+        where no raster has a value at that chainage."""
+        ch, y, series = self.snap_to_curve(px, py, True, math.inf)
+        if series is None:
+            return ch, float("nan"), None
+        return ch, y, series
 
     def measure_point(self, px, py, snap=True):
         """Data point for a click at pixel (px, py): on the nearest curve
@@ -901,14 +911,15 @@ class ProfilePlotWidget(QWidget):
         if cur is not None and rect.contains(cur) and self.length > 0:
             ch, ye = self._to_data(cur.x(), cur.y())
             if self.mode == self.MODE_CROSSHAIR:
-                # Lock onto a curve when close (Shift: always free)
-                ch, ye, snapped = self.snap_to_curve(cur.x(), cur.y(), not self._shift_down())
+                # Always on a line: the one nearest the pointer at this chainage
+                ch, ye, snapped = self.crosshair_point(cur.x(), cur.y())
                 hy = self._to_px(ch, ye)[1] if snapped is not None else cur.y()
                 pen = QPen(colors["axis"])
                 pen.setStyle(Qt.PenStyle.DashLine)
                 p.setPen(pen)
                 p.drawLine(QPointF(cur.x(), rect.top()), QPointF(cur.x(), rect.bottom()))
-                p.drawLine(QPointF(rect.left(), hy), QPointF(rect.right(), hy))
+                if snapped is not None:
+                    p.drawLine(QPointF(rect.left(), hy), QPointF(rect.right(), hy))
                 if snapped is not None:
                     p.save()
                     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)

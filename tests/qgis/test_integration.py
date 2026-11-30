@@ -1432,26 +1432,52 @@ def _ready_plot(env, length=100):
     return dock, s, dock.plot
 
 
-def test_crosshair_snaps_to_curve_but_moves_freely(env):
+def test_crosshair_always_on_a_line(env):
+    """The crosshair always sits on a plotted line: the one nearest the
+    pointer at that chainage, whatever the distance; no free movement."""
     dock, s, plot = _ready_plot(env)
     dock.act_cross.trigger()
     dem = s.profiles[s.rasters[0].uid]
+    wse1 = s.profiles[s.rasters[1].uid]
     v = plot.curve_value(dem, 40.0)
     x, y = plot._to_px(40.0, v)
-    # 4 px above the DEM line: locks onto it
-    ch, el, series = plot.snap_to_curve(x, y - 4)
-    assert series is not None and series.uid == s.rasters[0].uid
-    assert el == pytest.approx(v) and ch == pytest.approx(40.0, abs=0.2)
-    # 40 px away from every curve: free, the cursor's own elevation
-    ch, el, series = plot.snap_to_curve(x, y + 40)
-    assert series is None and el == pytest.approx(plot._to_data(x, y + 40)[1])
-    # Shift (snap=False): free even right next to the line
-    ch, el, series = plot.snap_to_curve(x, y - 4, snap=False)
-    assert series is None and el == pytest.approx(plot._to_data(x, y - 4)[1])
-    # painting a snapped crosshair works
-    plot._cursor = QPointF(x, y - 4)
-    assert not plot.grab().isNull()
+    # right next to the DEM line, and 40 px below it: still on the DEM
+    for dy in (-4, 40):
+        ch, el, series = plot.crosshair_point(x, y + dy)
+        assert series is not None and series.uid == s.rasters[0].uid
+        assert el == pytest.approx(v) and ch == pytest.approx(40.0, abs=0.2)
+    # far above everything at chainage 50: the highest line there (1% AEP)
+    x50, _ = plot._to_px(50.0, 0)
+    ch, el, series = plot.crosshair_point(x50, plot._plot_rect.top() + 2)
+    assert series.uid == s.rasters[1].uid and el == pytest.approx(wse1.value_at(50.0))
+    # nearer the DEM at the same chainage: hops to the DEM
+    _, ydem = plot._to_px(50.0, plot.curve_value(dem, 50.0))
+    assert plot.crosshair_point(x50, ydem + 10)[2].uid == s.rasters[0].uid
+    # Shift does not free it any more
+    from unittest import mock
+    with mock.patch.object(type(plot), "_shift_down", staticmethod(lambda: True)):
+        plot._cursor = QPointF(x, y + 40)
+        assert not plot.grab().isNull()
+        assert plot.crosshair_point(x, y + 40)[2] is not None
     plot._cursor = None
+
+
+def test_crosshair_without_data_shows_nodata(env):
+    from profile_plot.core.assembly import RasterProfile
+    from profile_plot.ui.plot_widget import ProfilePlotWidget, SeriesView
+    w = ProfilePlotWidget()
+    w.resize(500, 250)
+    prof = RasterProfile("steps", np.array([0.0, 50.0]), np.array([50.0, 100.0]),
+                         np.array([10.0, np.nan]), 100.0)
+    w.set_series([SeriesView(1, "DEM", "#8c5a2b", prof)], 100.0)
+    w.set_mode("crosshair")
+    w.grab()
+    x, y = w._to_px(75.0, 10.0)
+    ch, el, series = w.crosshair_point(x, y)
+    assert series is None and np.isnan(el)
+    assert w.crosshair_text(ch, el).endswith("y[NoData]")
+    w._cursor = QPointF(x, y)
+    assert not w.grab().isNull()
 
 
 def test_hover_markers_plot_and_map(env):

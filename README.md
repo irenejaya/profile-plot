@@ -59,7 +59,7 @@ to see each cell as a flat step, choose *Profile line: Steps* in Settings.
   interpolation.
 * **Hover and crosshair inspection.** Hover shows a vertical guide with every plot's value;
   double-click to leave as many numbered markers as you like, which also appear on the map.
-  Crosshair shows the chainage and elevation at the cursor and locks onto a curve when close.
+  Crosshair always sits on a plotted line and shows its chainage and elevation.
   A yellow dot marks the same station on the map.
 * **Measure in the plot.** Click points on the plot to read Total Length, Δ Distance,
   Δ Elevation and Slope.
@@ -217,7 +217,7 @@ The icon never changes QGIS's own snapping, so your editing is not affected.
 
 | Mode | Tooltip | Shown |
 |---|---|---|
-| **Crosshair** | `x[50.00], y[78.50]` on translucent white: chainage and elevation at the cursor. Within a few pixels of a curve it locks onto the line (a small ring shows it) so it doesn't wobble; away from curves it moves freely. Hold **Shift** to always move freely. | whenever the pointer is in the plot |
+| **Crosshair** | `x[50.00], y[78.50]` on translucent white. The crosshair always sits on a plotted line: at the pointer's chainage, the line nearest the mouse vertically, so moving up and down hops between the DEM and the water surfaces. A ring in that line's colour marks the point. Where no raster has data, only the vertical guide and `y[NoData]` show. | whenever the pointer is in the plot |
 | **Hover** | A dashed vertical guide at the pointer. A box at the top lists the value of each plot at that chainage: a coloured dot and the value, highest first, no names. The chainage itself shows in a dark label on the X axis. **Double-click** to leave a marker there (see [Markers](#markers)). | whenever the pointer is in the plot |
 
 * **Map marker:** in both modes a yellow dot marks the same station on the map line, even on a
@@ -515,7 +515,7 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 * Snapping with a real layer and project snapping setup, on and off independently of QGIS's own
   snapping button.
 * Measuring with real mouse and keyboard events: curve snap, Shift, finish, undo, clear, pan.
-* Crosshair snapping, Hover markers in the plot and on the map (add, renumber on remove, clear,
+* Crosshair always on a line, Hover markers in the plot and on the map (add, renumber on remove, clear,
   export, cleared by a new line and by closing the dock), and pointer moves staying under 16 ms
   with 50 markers.
 * The plugin ZIP layout, the own toolbar, and the reset when the dock is closed.
