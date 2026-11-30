@@ -11,7 +11,6 @@ from qgis.core import (
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
-    QgsVectorLayer,
 )
 from qgis.gui import QgsDockWidget
 from qgis.PyQt.QtCore import QSize, Qt, QTimer
@@ -35,7 +34,7 @@ from ..core.export import export_alignment, write_csv
 from ..core.sampling import grade_ratio_text
 from ..core.session import ProfileSession
 from . import icons
-from .map_tool import ProfileCanvasItem, ProfileMapTool
+from .map_tool import LinePickTool, ProfileCanvasItem, ProfileMapTool
 from .plot_widget import ProfilePlotWidget, SeriesView
 from .raster_list import AddRasterDialog, RasterPanel, layers_from_mime, mime_has_rasters
 from .table_view import TablePanel
@@ -84,6 +83,7 @@ class ProfileDock(QgsDockWidget):
         self.session = ProfileSession(self.canvas, self)
         self.map_tool = ProfileMapTool(self.canvas)
         self.map_tool.setAction(main_action)
+        self.pick_tool = LinePickTool(self.canvas)
         self._prev_tool = None
         self.canvas_item = None
         self._display_xf = None
@@ -132,8 +132,12 @@ class ProfileDock(QgsDockWidget):
         bar.addWidget(_separator())
 
         self.act_draw = QAction(icons.icon("draw_line"), "Draw line", self)
-        self.act_select = QAction(icons.icon("use_selected"), "Use selected line", self)
-        self.act_select.setToolTip("Profile the selected line feature")
+        self.act_select = QAction(icons.icon("use_selected"), "Plot selected line", self)
+        self.act_select.setCheckable(True)
+        self.act_select.setToolTip(
+            "Plot selected line\n"
+            "Click this, then click a line feature on the map to plot its profile.\n"
+            "Keep clicking lines to plot others; Esc or another map tool to stop.")
         self.act_snap = QAction(icons.icon("snapping"), "Snapping", self)
         self.act_snap.setCheckable(True)
         self.act_snap.setChecked(False)
@@ -267,7 +271,11 @@ class ProfileDock(QgsDockWidget):
         s.rastersChanged.connect(self._on_rasters_changed)
         s.message.connect(self._message)
         self.act_draw.triggered.connect(self.start_drawing)
-        self.act_select.triggered.connect(self.use_selected_line)
+        self.act_select.triggered.connect(self.start_picking)
+        self.pick_tool.setAction(self.act_select)
+        self.pick_tool.picked.connect(self.plot_line_feature)
+        self.pick_tool.missed.connect(self._pick_missed)
+        self.pick_tool.exitRequested.connect(self._exit_tool)
         self.act_snap.toggled.connect(self.map_tool.set_snapping)
         self.inspect_group.triggered.connect(self._on_inspect_action)
         self.act_zoom.triggered.connect(self.plot.zoom_full)
@@ -280,6 +288,7 @@ class ProfileDock(QgsDockWidget):
         self.splitter.splitterMoved.connect(self._on_splitter_moved)
         self.plot.cursorChainage.connect(self._on_plot_cursor)
         self.plot.markersChanged.connect(self._on_markers_changed)
+        self.plot.clearPlotRequested.connect(self.clear_plot)
         self.plot.add_export_actions(self.image_menu)
         self.image_button.clicked.connect(lambda: self.plot.save_image("png"))
         s.colorChanged.connect(lambda *_: self._on_profiles())
@@ -345,23 +354,47 @@ class ProfileDock(QgsDockWidget):
                 "Profile Plot", "Add a raster first (Add raster, or drag layers into the dock).",
                 Qgis.MessageLevel.Info, 3)
             return False
-        current = self.canvas.mapTool()
-        if current is not self.map_tool:
-            self._prev_tool = current
-            self.canvas.setMapTool(self.map_tool)
+        self._activate(self.map_tool)
         self.main_action.setChecked(True)
-        self.canvas.setFocus()
         return True
 
+    def _activate(self, tool):
+        current = self.canvas.mapTool()
+        if current is not tool:
+            if current not in (self.map_tool, self.pick_tool):
+                self._prev_tool = current
+            self.canvas.setMapTool(tool)
+        self.canvas.setFocus()
+
+    def start_picking(self, checked=True):
+        """Plot selected line: click the button, then click a line feature."""
+        if not checked:                      # button clicked again: stop picking
+            self._exit_tool()
+            return
+        if not self.session.rasters:
+            self.act_select.setChecked(False)
+            self.start_drawing()             # shows the "add a raster" hint
+            if self.canvas.mapTool() is self.map_tool:
+                self._exit_tool()
+            return
+        self._activate(self.pick_tool)
+        self.act_select.setChecked(True)
+
+    def _pick_missed(self):
+        self.iface.messageBar().pushMessage(
+            "Profile Plot", "No line feature there. Click on a line in a visible line layer.",
+            Qgis.MessageLevel.Info, 3)
+
     def _exit_tool(self):
-        if self.canvas.mapTool() is self.map_tool:
+        tool = self.canvas.mapTool()
+        if tool is self.map_tool or tool is self.pick_tool:
             prev = self._prev_tool
             self._prev_tool = None
             try:
                 if prev is not None:
                     self.canvas.setMapTool(prev)
                 else:
-                    self.canvas.unsetMapTool(self.map_tool)
+                    self.canvas.unsetMapTool(tool)
                     self.iface.actionPan().trigger()
             except RuntimeError:
                 self.iface.actionPan().trigger()
@@ -472,33 +505,8 @@ class ProfileDock(QgsDockWidget):
     # selected line
     # ------------------------------------------------------------------
 
-    def _selected_line(self):
-        layers = []
-        active = self.iface.activeLayer()
-        if isinstance(active, QgsVectorLayer):
-            layers.append(active)
-        layers += [lyr for lyr in QgsProject.instance().mapLayers().values()
-                   if isinstance(lyr, QgsVectorLayer) and lyr is not active]
-        for lyr in layers:
-            is_line = lyr.geometryType() == Qgis.GeometryType.Line
-            if not is_line or lyr.selectedFeatureCount() == 0:
-                continue
-            for f in lyr.getSelectedFeatures():
-                g = f.geometry()
-                if g is None or g.isEmpty():
-                    continue
-                return lyr, g
-        return None, None
-
-    def use_selected_line(self):
-        if not self.session.rasters:
-            self.start_drawing()  # shows the hint
-            return
-        layer, geom = self._selected_line()
-        if geom is None:
-            self.iface.messageBar().pushMessage(
-                "Profile Plot", "Select a line feature first.", Qgis.MessageLevel.Info, 3)
-            return
+    def plot_line_feature(self, layer, geom):
+        """Profile a picked line feature (geometry in the layer's CRS)."""
         g = QgsGeometry(geom)
         if g.constGet() is not None and g.constGet().hasCurvedSegments():
             g = QgsGeometry(g.constGet().segmentize())
@@ -516,14 +524,14 @@ class ProfileDock(QgsDockWidget):
         pts = [QgsPointXY(p) for p in pts]
         if len(pts) < 2 or not self.session.set_line(pts, layer.crs()):
             self.iface.messageBar().pushMessage(
-                "Profile Plot", "The selected line has fewer than two distinct vertices.",
+                "Profile Plot", "That line has fewer than two distinct vertices.",
                 Qgis.MessageLevel.Warning, 3)
             return
         self.map_tool.drawing = False
         self.plot.reset_view()
         self.plot.clear_annotations()
         if note:
-            self.iface.messageBar().pushMessage("Profile Plot", "Profiling selected line" + note,
+            self.iface.messageBar().pushMessage("Profile Plot", "Plotting line" + note,
                                                 Qgis.MessageLevel.Info, 3)
 
     # ------------------------------------------------------------------
@@ -724,6 +732,18 @@ class ProfileDock(QgsDockWidget):
             return
         self.iface.messageBar().pushMessage(
             "Profile Plot", "Exported {:,} rows to {}".format(n, path), Qgis.MessageLevel.Success, 4)
+
+    def clear_plot(self):
+        """Right-click > Clear plot: forget the plotted line (map line,
+        curves, table, markers, measurement); the rasters stay."""
+        self.map_tool.drawing = False
+        self.plot.clear_annotations()
+        self.session.clear_line()
+        self.plot.reset_view()
+        if self.canvas_item is not None:
+            self.canvas_item.clear()
+        self._update_placeholder()
+        self._refresh_table()
 
     def _on_table_copied(self, rows):
         self.iface.messageBar().pushMessage(

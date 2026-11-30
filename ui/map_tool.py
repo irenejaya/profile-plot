@@ -1,8 +1,20 @@
-"""Line capture map tool and the alignment canvas item."""
+"""Line capture and line picking map tools, and the alignment canvas item."""
 
 import logging
 
-from qgis.core import QgsApplication, QgsPointXY, QgsProject, QgsSnappingConfig
+from qgis.core import (
+    Qgis,
+    QgsApplication,
+    QgsCoordinateTransform,
+    QgsCsException,
+    QgsFeatureRequest,
+    QgsGeometry,
+    QgsPointXY,
+    QgsProject,
+    QgsRectangle,
+    QgsSnappingConfig,
+    QgsVectorLayer,
+)
 from qgis.gui import QgsMapCanvasItem, QgsMapCanvasSnappingUtils, QgsMapTool, QgsSnapIndicator
 from qgis.PyQt.QtCore import QRectF, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen
@@ -123,6 +135,87 @@ class ProfileMapTool(QgsMapTool):
 def _null_match():
     from qgis.core import QgsPointLocator
     return QgsPointLocator.Match()
+
+
+class LinePickTool(QgsMapTool):
+    """Plot selected line: click a line feature on the map to profile it.
+
+    Looks in the visible line layers for the nearest line within the QGIS
+    search radius of the click (the active layer wins when it has one).
+    The tool stays active so the next click picks another line; Esc leaves.
+    It never changes any layer's selection."""
+
+    picked = pyqtSignal(object, object)    # layer, QgsGeometry (layer CRS)
+    missed = pyqtSignal()
+    exitRequested = pyqtSignal()
+
+    def __init__(self, canvas):
+        super().__init__(canvas)
+        try:
+            self.setCursor(QgsApplication.getThemeCursor(QgsApplication.Cursor.Select))
+        except Exception:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def line_layers(self):
+        canvas = self.canvas()
+        scale = canvas.scale()
+        layers = [lyr for lyr in canvas.layers()
+                  if isinstance(lyr, QgsVectorLayer)
+                  and lyr.geometryType() == Qgis.GeometryType.Line
+                  and not (lyr.hasScaleBasedVisibility() and not lyr.isInScaleRange(scale))]
+        active = canvas.currentLayer()
+        if active in layers:
+            layers.remove(active)
+            layers.insert(0, active)
+        return layers
+
+    def pick(self, map_point):
+        """(layer, geometry) of the nearest line near ``map_point`` (canvas
+        CRS), or (None, None)."""
+        canvas = self.canvas()
+        radius = QgsMapTool.searchRadiusMU(canvas)
+        canvas_crs = canvas.mapSettings().destinationCrs()
+        active = canvas.currentLayer()
+        best = None
+        for lyr in self.line_layers():
+            try:
+                xf = QgsCoordinateTransform(canvas_crs, lyr.crs(), QgsProject.instance())
+                rect = xf.transformBoundingBox(QgsRectangle(
+                    map_point.x() - radius, map_point.y() - radius,
+                    map_point.x() + radius, map_point.y() + radius))
+                pt = QgsGeometry.fromPointXY(xf.transform(map_point))
+            except QgsCsException:
+                continue
+            reach = max(rect.width(), rect.height()) / 2.0
+            request = QgsFeatureRequest().setFilterRect(rect)
+            for f in lyr.getFeatures(request):
+                g = f.geometry()
+                if g is None or g.isEmpty():
+                    continue
+                d = g.distance(pt)
+                if d <= reach and (best is None or d < best[0]):
+                    best = (d, lyr, QgsGeometry(g))
+            if best is not None and best[1] is active:
+                break                          # the active layer wins
+        if best is None:
+            return None, None
+        return best[1], best[2]
+
+    def canvasReleaseEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        layer, geom = self.pick(QgsPointXY(event.mapPoint()))
+        if geom is None:
+            self.missed.emit()
+        else:
+            self.picked.emit(layer, geom)
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            self.exitRequested.emit()
+            event.accept()
+            return
+        event.ignore()
 
 
 class ProfileCanvasItem(QgsMapCanvasItem):

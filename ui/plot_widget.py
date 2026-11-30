@@ -312,6 +312,7 @@ class ProfilePlotWidget(QWidget):
 
     cursorChainage = pyqtSignal(object)   # float or None
     markersChanged = pyqtSignal(list)     # chainages of the markers, in number order
+    clearPlotRequested = pyqtSignal()
     viewChanged = pyqtSignal()
 
     MODE_HOVER = "hover"
@@ -1266,6 +1267,8 @@ class ProfilePlotWidget(QWidget):
             menu.addAction("Clear markers ({})".format(len(self.markers)), self.clear_markers)
         if self.measure_pts:
             menu.addAction("Clear measurement", self.clear_measure)
+        if self.series or self.length > 0:
+            menu.addAction("Clear plot", self.clearPlotRequested.emit)
         menu.addSeparator()
         self.add_export_actions(menu)
         return menu

@@ -134,7 +134,8 @@ The assigned keys are shown in the icon's and the **Draw line** button's tooltip
 | Cancel the line in progress | Esc |
 | Leave the tool | Esc with no line in progress, or pick another map tool |
 | New profile after finishing | just click again: the tool stays active |
-| Profile an existing line | select a line feature, then click **Use selected line** |
+| Profile an existing line | click **Plot selected line**, then click a line feature on the map |
+| Clear the plotted line | right-click the plot ▸ *Clear plot* (your rasters stay) |
 
 While you draw, the finished part of the line is solid magenta and the moving part is dashed.
 By default only the line is drawn. To mark the start (**A**, chainage 0) and the end (**B**),
@@ -151,7 +152,7 @@ a new line or close the dock.
 |---|---|
 | ☰ Rasters | Shows or hides the raster list (compact layout). |
 | **Draw line** | Starts line capture. Same action as the plugin icon and your shortcut. |
-| **Use selected line** | Profiles the selected line feature, using the active layer first. Curved lines are segmentised; for a multipart line the first part is used. |
+| **Plot selected line** | Click it, then click a line feature on the map to plot it. The button stays pressed so you can click more lines; Esc or another map tool stops. Picks the nearest line within QGIS's search radius, from the active layer first, then any visible line layer. Layer selections are not changed. Curved lines are segmentised; for a multipart line the first part is used. |
 | **Hover** / **Crosshair** / **Measure** | What the pointer does in the plot, see [Reading the plot](#reading-the-plot) and [Measuring in the plot](#measuring-in-the-plot). Hover is the default; Hover or Crosshair is remembered, Measure is not. |
 | Snapping (QGIS magnet icon) | Snaps the profile line's clicks while drawing. Off each time the dock opens. See [Snapping](#snapping). |
 | Zoom full | Fits the whole profile. |
@@ -242,7 +243,10 @@ The icon never changes QGIS's own snapping, so your editing is not affected.
 | drag | pan |
 | double-click | Hover: add a marker. Crosshair: fit the whole profile. Measure: finish the measurement. |
 | Home or Zoom full | fit the whole profile |
-| right-click | *Zoom full*, *Remove marker N* (on a marker), *Clear markers*, *Clear measurement* (when there is one) and the image export options |
+| right-click | *Zoom full*, *Remove marker N* (on a marker), *Clear markers*, *Clear measurement* (when there is one), *Clear plot* and the image export options |
+
+**Clear plot** removes the plotted line from the plot and the map, along with the table, markers
+and measurement. Your rasters stay in the list, ready for the next line.
 
 ### Markers
 

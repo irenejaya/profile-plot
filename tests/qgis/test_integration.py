@@ -396,24 +396,114 @@ def test_station_mode(env):
     assert s.profiles[s.rasters[0].uid].kind == "steps"
 
 
-def test_use_selected_line(env):
+def _canvas_release(canvas, tool, x, y):
+    from qgis.gui import QgsMapMouseEvent
+    from qgis.PyQt.QtCore import QEvent
+    ev = QgsMapMouseEvent(canvas, QEvent.Type.MouseButtonRelease, H.map_to_pixel(canvas, x, y),
+                          Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+                          Qt.KeyboardModifier.NoModifier)
+    tool.canvasReleaseEvent(ev)
+
+
+def test_plot_selected_line_pick_tool(env):
+    """'Plot selected line': click the button, then click a line feature on
+    the map; it is plotted.  The tool stays on for the next line, Esc
+    leaves, and no layer selection is changed."""
+    from qgis.PyQt.QtCore import QEvent
+    from qgis.PyQt.QtGui import QKeyEvent
     dock = env["plugin"].dock
     s = dock.session
+    iface = env["iface"]
+    canvas = iface.canvas
+    if not s.rasters:
+        s.add_layers([lyr for lyr in env["layers"] if _alive(lyr)])
+    assert dock.act_select.text() == "Plot selected line"
     vl = QgsVectorLayer("LineString?crs=EPSG:7856", "lines", "memory")
-    f = QgsFeature()
-    pts = [QgsPointXY(X0 + 5, Y + 5), QgsPointXY(X0 + 40, Y - 10), QgsPointXY(X0 + 90, Y)]
-    f.setGeometry(QgsGeometry.fromPolylineXY(pts))
-    vl.dataProvider().addFeatures([f])
+    line1 = [QgsPointXY(X0 + 5, Y + 5), QgsPointXY(X0 + 40, Y - 10), QgsPointXY(X0 + 90, Y)]
+    line2 = [QgsPointXY(X0 + 10, Y + 12), QgsPointXY(X0 + 70, Y + 12)]
+    feats = []
+    for pts in (line1, line2):
+        f = QgsFeature()
+        f.setGeometry(QgsGeometry.fromPolylineXY(pts))
+        feats.append(f)
+    vl.dataProvider().addFeatures(feats)
     QgsProject.instance().addMapLayer(vl)
-    vl.selectAll()
-    env["iface"].setActiveLayer(vl)
-    dock.use_selected_line()
-    H.wait_idle(s)
-    expected = QgsGeometry.fromPolylineXY(pts).length()
-    assert s.finished
-    assert s.total_length() == pytest.approx(expected, rel=1e-9)
-    assert s.profiles[s.rasters[0].uid].x1[-1] == pytest.approx(expected, abs=1e-6)
-    QgsProject.instance().removeMapLayer(vl.id())
+    canvas.setLayers([vl] + [lyr for lyr in canvas.layers() if lyr.id() != vl.id()])
+    env["app"].processEvents()
+    messages = len(iface.messages)
+    try:
+        dock.act_select.trigger()                      # click the button first
+        assert canvas.mapTool() is dock.pick_tool and dock.act_select.isChecked()
+        # click on line 1 (on its middle vertex)
+        _canvas_release(canvas, dock.pick_tool, X0 + 40, Y - 10)
+        H.wait_idle(s)
+        expected = QgsGeometry.fromPolylineXY(line1).length()
+        assert s.finished and s.total_length() == pytest.approx(expected, rel=1e-9)
+        assert [(p.x(), p.y()) for p in s.line_points] == [(p.x(), p.y()) for p in line1]
+        assert s.profiles[s.rasters[0].uid].x1[-1] == pytest.approx(expected, abs=1e-6)
+        assert vl.selectedFeatureCount() == 0          # selection untouched
+        # still picking: click line 2 (between its vertices)
+        assert canvas.mapTool() is dock.pick_tool
+        _canvas_release(canvas, dock.pick_tool, X0 + 40, Y + 12)
+        H.wait_idle(s)
+        assert [(p.x(), p.y()) for p in s.line_points] == [(p.x(), p.y()) for p in line2]
+        # empty spot: nothing changes, a hint is shown
+        _canvas_release(canvas, dock.pick_tool, X0 + 95, Y - 15)
+        assert [(p.x(), p.y()) for p in s.line_points] == [(p.x(), p.y()) for p in line2]
+        assert len(iface.messages) > messages
+        # Esc leaves the pick tool
+        dock.pick_tool.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape,
+                                               Qt.KeyboardModifier.NoModifier))
+        assert canvas.mapTool() is not dock.pick_tool and not dock.act_select.isChecked()
+        # clicking the button twice switches it off again
+        dock.act_select.trigger()
+        assert canvas.mapTool() is dock.pick_tool
+        dock.act_select.trigger()
+        assert canvas.mapTool() is not dock.pick_tool
+        # Draw line while picking swaps tools cleanly
+        dock.act_select.trigger()
+        dock.start_drawing()
+        assert canvas.mapTool() is dock.map_tool and not dock.act_select.isChecked()
+        dock._exit_tool()
+    finally:
+        QgsProject.instance().removeMapLayer(vl.id())
+
+
+def test_plot_selected_line_needs_a_raster(env):
+    dock = env["plugin"].dock
+    s = dock.session
+    saved = [e.layer for e in s.rasters]
+    for e in list(s.rasters):
+        s.remove_entry(e.uid)
+    dock.act_select.trigger()
+    assert env["iface"].canvas.mapTool() is not dock.pick_tool
+    assert not dock.act_select.isChecked()
+    s.add_layers([lyr for lyr in saved if _alive(lyr)])
+
+
+def test_clear_plot_from_right_click(env):
+    """Right-click > Clear plot removes the plotted line, curves, table,
+    markers and measurement; the rasters stay for the next line."""
+    dock, s, plot = _ready_plot(env)
+    n_rasters = len(s.rasters)
+    plot.add_marker(30.0)
+    plot.measure_pts = [(10.0, 80.0), (40.0, 79.0)]
+    plot.measure_done = True
+    menu = plot.build_context_menu(QPointF(5, 5))
+    texts = [a.text() for a in menu.actions()]
+    assert "Clear plot" in texts
+    next(a for a in menu.actions() if a.text() == "Clear plot").trigger()
+    env["app"].processEvents()
+    assert not s.has_line and not s.profiles
+    assert plot.series == [] and plot.markers == [] and plot.measure_pts == []
+    assert dock.canvas_item.points == [] and dock.canvas_item.pins == []
+    assert len(s.rasters) == n_rasters                 # rasters kept
+    assert "Draw line" in plot.placeholder
+    # nothing plotted: no Clear plot entry
+    assert "Clear plot" not in [a.text() for a in plot.build_context_menu(QPointF(5, 5)).actions()]
+    # the next line plots normally
+    draw(env, [(X0, Y), (X0 + 50, Y)])
+    assert s.profiles and s.total_length() == pytest.approx(50.0, abs=0.2)
 
 
 def test_endpoint_grade_example(env, tmp_path):
