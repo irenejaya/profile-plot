@@ -849,7 +849,8 @@ def _plot_leave(plot):
 @pytest.mark.parametrize("mode", ["hover", "crosshair"])
 def test_map_marker_follows_plot_pointer(env, mode):
     """Real mouse moves over the plot put the yellow marker on the map line
-    at the same chainage, in both inspection modes; leaving clears it."""
+    at the same chainage, in both inspection modes; leaving keeps it where
+    the pointer left the plot, and Esc clears it."""
     dock = env["plugin"].dock
     s = dock.session
     draw(env, [(X0, Y), (X0 + 100, Y)])
@@ -873,7 +874,84 @@ def test_map_marker_follows_plot_pointer(env, mode):
         assert m.y() == pytest.approx(a.y() + t * (b.y() - a.y()), abs=1e-6)
     _plot_leave(plot)
     env["app"].processEvents()
+    m = dock.canvas_item.marker
+    assert m is not None
+    t = 87.5 / length
+    assert m.x() == pytest.approx(a.x() + t * (b.x() - a.x()), abs=1e-3)
+    _key(plot, Qt.Key.Key_Escape)
+    env["app"].processEvents()
     assert dock.canvas_item.marker is None
+
+
+@pytest.mark.parametrize("mode", ["hover", "crosshair"])
+def test_inspection_stays_where_pointer_left(env, mode):
+    """Moving the pointer off the plot leaves Hover/Crosshair where it was:
+    same guide and values, kept at that chainage through zooms; the pointer
+    coming back takes over, Esc, Measure and a new line clear it."""
+    from qgis.PyQt.QtGui import QColor
+    dock, s, plot = _ready_plot(env)
+    (dock.act_hover if mode == "hover" else dock.act_cross).trigger()
+    dem = s.profiles[s.rasters[0].uid]
+    ch = 42.0
+    px, py = plot._to_px(ch, dem.value_at(ch) + 0.1)
+    _plot_mouse_move(plot, px, py)
+    live = plot.grab().toImage()
+    # out through the left margin, then off the widget
+    _plot_mouse_move(plot, 3.0, py)
+    assert plot.inspect_point() is not None
+    assert plot.inspect_point().x() == pytest.approx(px, abs=1e-6)
+    _plot_leave(plot)
+    env["app"].processEvents()
+    assert plot._cursor is None
+    assert plot.held_chainage() == pytest.approx(ch, abs=1e-6)
+    held = plot.grab().toImage()
+    assert held == live                          # looks exactly as it did
+    m = dock.canvas_item.marker
+    p_ch = dock._mapper().point_at(ch)
+    assert (m.x(), m.y()) == pytest.approx((p_ch.x(), p_ch.y()), abs=1e-6)
+    # zoom in around another chainage: the guide stays at chainage 42
+    xmin, xmax, ymin, ymax = plot.view
+    plot.view = (30.0, 60.0, ymin, ymax)
+    plot.auto_view = False
+    plot._invalidate()
+    plot.grab()
+    assert plot.inspect_point().x() == pytest.approx(plot._to_px(ch, 0.0)[0], abs=1e-6)
+    img = plot.grab().toImage()
+    dpr = img.devicePixelRatio()
+    col = int(round(plot._to_px(ch, 0.0)[0] * dpr))
+    r = plot._plot_rect
+    bg = QColor(img.pixel(col + int(9 * dpr), int((r.bottom() - 6) * dpr)))
+    assert any(QColor(img.pixel(col, int(y * dpr))) != bg
+               for y in np.linspace(r.bottom() - 30, r.bottom() - 3, 12))
+    # zoomed away from it: nothing drawn, but it comes back when in view
+    plot.view = (60.0, 90.0, ymin, ymax)
+    plot._invalidate()
+    plot.grab()
+    assert plot.inspect_point() is None
+    plot.zoom_full()
+    plot.grab()
+    assert plot.inspect_point() is not None
+    # the pointer coming back takes over
+    px2, py2 = plot._to_px(70.0, dem.value_at(70.0))
+    _plot_mouse_move(plot, px2, py2)
+    _plot_leave(plot)
+    assert plot.held_chainage() == pytest.approx(70.0, abs=1e-6)
+    # Esc clears it (and the map marker)
+    _key(plot, Qt.Key.Key_Escape)
+    env["app"].processEvents()
+    assert plot.inspect_point() is None and plot.held_chainage() is None
+    assert dock.canvas_item.marker is None
+    # Measure clears it; so does starting a new line
+    _plot_mouse_move(plot, px2, py2)
+    _plot_leave(plot)
+    dock.act_measure.trigger()
+    assert plot.held_chainage() is None and plot.inspect_point() is None
+    (dock.act_hover if mode == "hover" else dock.act_cross).trigger()
+    _plot_mouse_move(plot, px2, py2)
+    _plot_leave(plot)
+    assert plot.held_chainage() is not None
+    draw(env, [(X0, Y - 10), (X0 + 60, Y - 10)])
+    assert plot.held_chainage() is None and plot.inspect_point() is None
 
 
 def test_map_marker_on_line_still_being_drawn(env):

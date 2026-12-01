@@ -217,11 +217,17 @@ The icon never changes QGIS's own snapping, so your editing is not affected.
 
 | Mode | Tooltip | Shown |
 |---|---|---|
-| **Crosshair** | `x[50.00], y[78.50]` on translucent white. The crosshair always sits on a plotted line: at the pointer's chainage, the line nearest the mouse vertically, so moving up and down hops between the DEM and the water surfaces. A ring in that line's colour marks the point. Where no raster has data, only the vertical guide and `y[NoData]` show. | whenever the pointer is in the plot |
-| **Hover** | A dashed vertical guide at the pointer. A box at the top lists the value of each plot at that chainage: a coloured dot and the value, highest first, no names. The chainage itself shows in a dark label on the X axis. **Double-click** to leave a marker there (see [Markers](#markers)). | whenever the pointer is in the plot |
+| **Crosshair** | `x[50.00], y[78.50]` on translucent white. The crosshair always sits on a plotted line: at the pointer's chainage, the line nearest the mouse vertically, so moving up and down hops between the DEM and the water surfaces. A ring in that line's colour marks the point. Where no raster has data, only the vertical guide and `y[NoData]` show. | while the pointer is in the plot, then stays where you left it |
+| **Hover** | A dashed vertical guide at the pointer. A box at the top lists the value of each plot at that chainage: a coloured dot and the value, highest first, no names. The chainage itself shows in a dark label on the X axis. **Double-click** to leave a marker there (see [Markers](#markers)). | while the pointer is in the plot, then stays where you left it |
 
+* **Stays where you leave it:** move the pointer off the plot, for example to the map or the
+  table, and the hover or crosshair stays at the last spot, values included. It keeps that
+  chainage when you zoom or pan, and follows the pointer again as soon as it is back over the
+  plot. Esc (click the plot first) removes it, and so do Measure, a new line, Clear plot and
+  closing the dock.
 * **Map marker:** in both modes a yellow dot marks the same station on the map line, even on a
-  line you are still drawing. It disappears when the pointer leaves the plot.
+  line you are still drawing. It stays with the hover or crosshair when the pointer leaves the
+  plot.
 * **Legend** (off by default; turn on in Settings): a corner box listing each raster and its
   value at the pointer.
 * **Line:** a smooth line through the raster cell values (default), or flat steps, one per cell
@@ -518,6 +524,8 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 * Crosshair always on a line, Hover markers in the plot and on the map (add, renumber on remove, clear,
   export, cleared by a new line and by closing the dock), and pointer moves staying under 16 ms
   with 50 markers.
+* Hover and crosshair staying where the pointer left the plot, through zooms, and cleared by Esc,
+  Measure and a new line.
 * The plugin ZIP layout, the own toolbar, and the reset when the dock is closed.
 
 ## License

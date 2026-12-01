@@ -343,6 +343,10 @@ class ProfilePlotWidget(QWidget):
         self._dirty = True
         self._plot_rect = QRectF()
         self._cursor = None
+        # Where the pointer last was over the plot, in data coordinates
+        # (chainage, value): Hover/Crosshair stay there after the pointer
+        # leaves, and follow zooms, pans and resizes.
+        self._held = None
         self._drag_origin = None
         self._drag_view = None
         self.render_count = 0
@@ -374,6 +378,7 @@ class ProfilePlotWidget(QWidget):
         self.mode = mode
         if mode == self.MODE_MEASURE:
             self.setCursor(Qt.CursorShape.CrossCursor)
+            self.clear_hold()
         else:
             self.unsetCursor()
             if self.measure_pts and not self.measure_done:
@@ -413,9 +418,43 @@ class ProfilePlotWidget(QWidget):
             self.markersChanged.emit([])
 
     def clear_annotations(self):
-        """Markers and measurement, e.g. when a new profile is drawn."""
+        """Markers, measurement and the held hover, e.g. when a new
+        profile is drawn."""
         self.clear_measure()
         self.clear_markers()
+        self.clear_hold()
+
+    # -- hover/crosshair left behind ----------------------------------------------------
+
+    def held_chainage(self):
+        """Chainage of the hover/crosshair left on the plot after the
+        pointer moved away (None when there is none)."""
+        if self._held is None or self.length <= 0 or self.mode == self.MODE_MEASURE:
+            return None
+        return min(max(self._held[0], 0.0), self.length)
+
+    def clear_hold(self):
+        """Remove the hover/crosshair left on the plot (Esc)."""
+        if self._held is None:
+            return
+        self._held = None
+        self.update()
+        if self._cursor is None or not self._plot_rect.contains(self._cursor):
+            self.cursorChainage.emit(None)
+
+    def inspect_point(self):
+        """Where Hover/Crosshair is drawn: at the pointer while it is over
+        the plot, otherwise where it was left (None when that is out of
+        view or there is nothing to show)."""
+        rect = self._plot_rect
+        cur = self._cursor
+        if cur is not None and rect.contains(cur):
+            return cur
+        if self._held is None or self.mode == self.MODE_MEASURE or self.length <= 0:
+            return None
+        x, y = self._to_px(*self._held)
+        pt = QPointF(x, min(max(y, rect.top() + 1.0), rect.bottom() - 1.0))
+        return pt if rect.contains(pt) else None
 
     def marker_near(self, px, tol=CURVE_SNAP_PX):
         """Index of the marker whose line is within ``tol`` pixels of x."""
@@ -902,7 +941,7 @@ class ProfilePlotWidget(QWidget):
         return "{:.2f}{}".format(v, self.unit_suffix(chainage))
 
     def _paint_overlay(self, p):
-        cur = self._cursor
+        cur = self.inspect_point()
         rect = self._plot_rect
         colors = self._colors()
         fm = QFontMetricsF(self.font())
@@ -1152,15 +1191,18 @@ class ProfilePlotWidget(QWidget):
         self._cursor = pos
         self.update()
         if self._plot_rect.contains(pos) and self.length > 0:
-            ch, _ = self._to_data(pos.x(), pos.y())
+            ch, val = self._to_data(pos.x(), pos.y())
+            if self.mode != self.MODE_MEASURE:
+                self._held = (ch, val)
             self.cursorChainage.emit(min(max(ch, 0.0), self.length))
         else:
-            self.cursorChainage.emit(None)
+            self.cursorChainage.emit(self.held_chainage())
 
     def leaveEvent(self, event):
+        # Hover/Crosshair stay where the pointer left the plot
         self._cursor = None
         self.update()
-        self.cursorChainage.emit(None)
+        self.cursorChainage.emit(self.held_chainage())
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
@@ -1240,6 +1282,9 @@ class ProfilePlotWidget(QWidget):
             return
         if key == Qt.Key.Key_Escape and self.measure_pts:
             self.clear_measure()
+            return
+        if key == Qt.Key.Key_Escape and self._held is not None:
+            self.clear_hold()
             return
         if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) and self.measuring():
             self.measure_pts.pop()
