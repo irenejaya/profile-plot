@@ -85,6 +85,7 @@ class ProfileDock(QgsDockWidget):
         self.map_tool.setAction(main_action)
         self.pick_tool = LinePickTool(self.canvas)
         self._prev_tool = None
+        self._surface = None       # 3D Plot, created the first time it is used
         self.canvas_item = None
         self._display_xf = None
         self._display_xf_key = None
@@ -146,8 +147,20 @@ class ProfileDock(QgsDockWidget):
             "On: clicks snap using the project's snapping settings (layers, type, tolerance).\n"
             "Off: the line goes exactly where you click.\n"
             "Independent of the QGIS snapping button. Off each time the dock opens.")
+        self.act_3d = QAction(icons.text_icon("3D", self, 22, 18), "3D Plot", self)
+        self.act_3d.setIconText("Plot")     # the button reads "3D Plot": bold 3D icon + Plot
+        self.act_3d.setCheckable(True)
+        self.act_3d.setToolTip(
+            "3D Plot\n"
+            "Choose rasters, then draw an area on the map: they open in 3D in your web "
+            "browser.\nClick to add corners, right-click to finish, Backspace to undo, "
+            "Esc to cancel.")
         bar.addWidget(_tool_button(self.act_draw, True))
         bar.addWidget(_tool_button(self.act_select, True))
+        b_3d = _tool_button(self.act_3d, True)
+        b_3d.setIconSize(QSize(22, 18))
+        b_3d.setAccessibleName("3D Plot")
+        bar.addWidget(b_3d)
         bar.addWidget(_separator())
 
         self.act_hover = QAction(icons.icon("hover"), "Hover", self)
@@ -272,6 +285,7 @@ class ProfileDock(QgsDockWidget):
         s.message.connect(self._message)
         self.act_draw.triggered.connect(self.start_drawing)
         self.act_select.triggered.connect(self.start_picking)
+        self.act_3d.triggered.connect(self.start_3d)
         self.pick_tool.setAction(self.act_select)
         self.pick_tool.picked.connect(self.plot_line_feature)
         self.pick_tool.missed.connect(self._pick_missed)
@@ -358,10 +372,16 @@ class ProfileDock(QgsDockWidget):
         self.main_action.setChecked(True)
         return True
 
+    def _own_tools(self):
+        tools = [self.map_tool, self.pick_tool]
+        if self._surface is not None:
+            tools.append(self._surface.tool)
+        return tools
+
     def _activate(self, tool):
         current = self.canvas.mapTool()
         if current is not tool:
-            if current not in (self.map_tool, self.pick_tool):
+            if current not in self._own_tools():
                 self._prev_tool = current
             self.canvas.setMapTool(tool)
         self.canvas.setFocus()
@@ -379,6 +399,25 @@ class ProfileDock(QgsDockWidget):
             return
         self._activate(self.pick_tool)
         self.act_select.setChecked(True)
+
+    def start_3d(self, checked=True):
+        """3D Plot: ask which rasters, then draw an area on the map."""
+        if not checked:                      # button clicked again: stop drawing the area
+            if self._surface is not None:
+                self._surface.exit_tool()
+            return
+        if not self.session.rasters:
+            self.act_3d.setChecked(False)
+            self.raster_panel.add_button.setFocus()
+            self.iface.messageBar().pushMessage(
+                "Profile Plot", "Add a raster first (Add raster, or drag layers into the dock).",
+                Qgis.MessageLevel.Info, 3)
+            return
+        if self._surface is None:
+            from .surface3d import Surface3D   # nothing 3D is loaded until it is used
+            self._surface = Surface3D(self)
+        if not self._surface.start():
+            self.act_3d.setChecked(self.canvas.mapTool() is self._surface.tool)
 
     def _pick_missed(self):
         self.iface.messageBar().pushMessage(
@@ -818,6 +857,8 @@ class ProfileDock(QgsDockWidget):
         kept, so it reopens empty.  Settings are preferences and stay."""
         if closed:
             self._exit_tool()
+            if self._surface is not None:
+                self._surface.reset()
             self.map_tool.drawing = False
             self.act_snap.setChecked(False)
             self.session.reset()
@@ -837,6 +878,12 @@ class ProfileDock(QgsDockWidget):
             self._exit_tool()
         except Exception:
             _log.debug("Exiting map tool during cleanup failed", exc_info=True)
+        if self._surface is not None:
+            try:
+                self._surface.shutdown()
+            except Exception:
+                _log.debug("Stopping 3D Plot during cleanup failed", exc_info=True)
+            self._surface = None
         try:
             self.canvas.destinationCrsChanged.disconnect(self._sync_canvas_item)
         except (TypeError, RuntimeError):

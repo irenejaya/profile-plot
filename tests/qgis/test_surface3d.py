@@ -1,0 +1,436 @@
+"""3D Plot in headless QGIS: the button, the raster dialog, the area tool,
+the background read, the local server and (when Node + Playwright are
+installed) the browser viewer itself.
+
+Run with:  QT_QPA_PLATFORM=offscreen python3 -m pytest tests
+"""
+
+import json
+import math
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import numpy as np
+import pytest
+
+import harness as H
+from osgeo import gdal
+from qgis.core import QgsProject
+from qgis.PyQt.QtCore import QEvent, Qt
+from qgis.PyQt.QtGui import QKeyEvent
+
+X0, Y0 = H.ORIGIN_X, H.ORIGIN_Y
+BROWSER_CHECK = os.path.join(H.ROOT, "tests", "browser", "check_viewer.js")
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory):
+    app = H.app()
+    from qgis.core import QgsSettings
+    QgsSettings().remove("ProfilePlot")
+    folder = str(tmp_path_factory.mktemp("rasters3d"))
+    paths = H.make_creek_rasters(folder)
+    QgsProject.instance().removeAllMapLayers()
+    layers = H.load_layers(paths, ["LiDAR DEM", "1% AEP WSE", "5% AEP WSE"])
+    iface = H.FakeIface()
+    H.setup_canvas(iface)
+    from profile_plot import classFactory
+    plugin = classFactory(iface)
+    plugin.initGui()
+    yield {"app": app, "iface": iface, "plugin": plugin, "layers": layers,
+           "folder": folder, "paths": paths}
+    plugin.unload()
+    QgsProject.instance().removeAllMapLayers()
+
+
+@pytest.fixture
+def browser_urls(monkeypatch):
+    """Capture the URL 3D Plot would open in the web browser, and accept
+    the raster dialog with its default ticks."""
+    from profile_plot.ui import surface3d
+    urls = []
+    monkeypatch.setattr(surface3d, "open_url", lambda u: urls.append(u) or True)
+    monkeypatch.setattr(surface3d.SurfaceDialog, "exec", lambda self: 1)
+    return urls
+
+
+def _dock(env, layers=None):
+    plugin = env["plugin"]
+    plugin.run()
+    dock = plugin.dock
+    s = dock.session
+    if layers is None:
+        layers = env["layers"]
+    if not s.rasters:
+        s.add_layers(layers)
+    env["app"].processEvents()
+    return dock
+
+
+def _key(tool, key):
+    tool.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+
+
+def _draw_area(env, dock, pts, finish=True):
+    tool = dock._surface.tool
+    canvas = env["iface"].canvas
+    for x, y in pts:
+        H.mouse(tool, canvas, "move", x, y)
+        H.mouse(tool, canvas, "press", x, y)
+    if finish:
+        H.mouse(tool, canvas, "press", pts[-1][0], pts[-1][1], Qt.MouseButton.RightButton)
+    return tool
+
+
+def _wait_for(cond, timeout=20.0):
+    app = H.app()
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < timeout:
+        app.processEvents()
+        if cond():
+            return time.perf_counter() - t0
+        time.sleep(0.002)
+    raise TimeoutError("condition not met")
+
+
+def _in_thread(fn):
+    """Run a blocking client call while Qt's loop keeps serving."""
+    box = {}
+
+    def run():
+        try:
+            box["value"] = fn()
+        except Exception as exc:      # noqa: BLE001
+            box["error"] = exc
+    t = threading.Thread(target=run)
+    t.start()
+    _wait_for(lambda: not t.is_alive())
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _http(url, method="GET", data=None):
+    def call():
+        req = urllib.request.Request(url, method=method, data=data)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+    return _in_thread(call)
+
+
+def _scene(dock):
+    srv = dock._surface.server
+    return json.loads(srv._scene_json), srv._heights
+
+
+def _inside(ring, x, y):
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % n]
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
+
+
+def _gdal_value(path, x, y):
+    ds = gdal.Open(path)
+    gt = ds.GetGeoTransform()
+    b = ds.GetRasterBand(1)
+    c = int(math.floor((x - gt[0]) / gt[1]))
+    r = int(math.floor((y - gt[3]) / gt[5]))
+    if not (0 <= c < ds.RasterXSize and 0 <= r < ds.RasterYSize):
+        return float("nan")
+    v = float(b.ReadAsArray(c, r, 1, 1)[0, 0])
+    nd = b.GetNoDataValue()
+    return float("nan") if nd is not None and v == nd else v
+
+
+# ---------------------------------------------------------------------------
+
+def test_nothing_3d_is_loaded_until_used(env):
+    dock = _dock(env)
+    assert "profile_plot.ui.surface3d" not in sys.modules
+    assert "profile_plot.core.surface" not in sys.modules
+    assert dock._surface is None
+    # the button sits right after "Plot selected line" and reads "3D Plot"
+    bar = dock.tabs.widget(0).layout().itemAt(0).layout()
+    actions = [bar.itemAt(i).widget().defaultAction() for i in range(bar.count())
+               if bar.itemAt(i).widget() is not None
+               and hasattr(bar.itemAt(i).widget(), "defaultAction")
+               and bar.itemAt(i).widget().defaultAction() is not None]
+    i = actions.index(dock.act_select)
+    assert actions[i + 1] is dock.act_3d
+    assert dock.act_3d.text() == "3D Plot" and dock.act_3d.iconText() == "Plot"
+    assert not dock.act_3d.icon().isNull()
+
+
+def test_text_icon_sits_level():
+    from profile_plot.ui import icons
+    from qgis.PyQt.QtWidgets import QWidget
+    w = QWidget()
+    img = icons.text_icon("3D", w, 22, 18).pixmap(22, 18).toImage()
+    rows = [y for y in range(img.height()) for x in range(img.width())
+            if (img.pixel(x, y) >> 24) & 0xFF > 60]
+    cols = [x for y in range(img.height()) for x in range(img.width())
+            if (img.pixel(x, y) >> 24) & 0xFF > 60]
+    assert rows and cols
+    assert abs((min(rows) + max(rows)) / 2 - (img.height() - 1) / 2) <= 1.0
+    assert abs((min(cols) + max(cols)) / 2 - (img.width() - 1) / 2) <= 1.0
+    assert max(cols) - min(cols) <= 21
+
+
+def test_dialog_lists_added_rasters(env):
+    dock = _dock(env)
+    from profile_plot.ui.surface3d import SurfaceDialog
+    from qgis.PyQt.QtWidgets import QDialogButtonBox
+    rasters = dock.session.rasters
+    rasters[2].visible = False
+    try:
+        checked = {e.uid for e in rasters if e.visible}
+        dlg = SurfaceDialog(rasters, checked)
+        assert dlg.list.count() == 3
+        assert [dlg.list.item(i).text() for i in range(3)] == [e.name for e in rasters]
+        assert dlg.chosen() == [rasters[0].uid, rasters[1].uid]
+        ok = dlg.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        assert ok.text() == "Draw area" and ok.isEnabled()
+        for i in range(3):
+            dlg.list.item(i).setCheckState(Qt.CheckState.Unchecked)
+        assert dlg.chosen() == [] and not ok.isEnabled()
+        dlg.list.item(2).setCheckState(Qt.CheckState.Checked)
+        dlg.list.item(1).setCheckState(Qt.CheckState.Checked)
+        assert dlg.chosen() == [rasters[1].uid, rasters[2].uid]     # list order
+    finally:
+        rasters[2].visible = True
+
+
+def test_3d_flow_reads_inside_the_area_and_serves_it(env, browser_urls):
+    dock = _dock(env)
+    canvas = env["iface"].canvas
+    canvas.unsetMapTool(canvas.mapTool()) if canvas.mapTool() else None
+    dock.act_3d.trigger()
+    sur = dock._surface
+    assert "profile_plot.ui.surface3d" in sys.modules
+    assert canvas.mapTool() is sur.tool and dock.act_3d.isChecked()
+    # concave area; Backspace removes the extra corner; too few corners waits
+    ring = [(X0 + 5, Y0 - 5), (X0 + 95, Y0 - 8), (X0 + 90, Y0 - 38),
+            (X0 + 50, Y0 - 20), (X0 + 8, Y0 - 36)]
+    tool = _draw_area(env, dock, ring[:2], finish=False)
+    H.mouse(tool, canvas, "press", X0 + 10, Y0 - 10, Qt.MouseButton.RightButton)
+    assert canvas.mapTool() is tool                       # only 2 corners: keep drawing
+    assert "at least three corners" in env["iface"].messages[-1]
+    for x, y in ring[2:]:
+        H.mouse(tool, canvas, "press", x, y)
+    H.mouse(tool, canvas, "press", X0 + 70, Y0 - 40)      # a mistake...
+    _key(tool, Qt.Key.Key_Backspace)                      # ...undone
+    assert len(tool.points) == 5
+    H.mouse(tool, canvas, "press", X0 + 8, Y0 - 36, Qt.MouseButton.RightButton)
+    assert canvas.mapTool() is not tool and not dock.act_3d.isChecked()
+    _wait_for(lambda: browser_urls)
+    meta, data = _scene(dock)
+    assert [s["name"] for s in meta["surfaces"]] == ["LiDAR DEM", "1% AEP WSE", "5% AEP WSE"]
+    assert meta["surfaces"][1]["color"] == dock.session.rasters[1].color.name()
+    nx, ny = meta["nx"], meta["ny"]
+    assert nx * ny <= 300_000 * 1.01
+    h = np.frombuffer(data, dtype="<f4").reshape(3, ny, nx)
+    ox, oy, oz = meta["origin"]
+    assert oz == math.floor(np.nanmin(h))
+    # the clicked corners snap to screen pixels: use the tool's real corners
+    corners = [(p.x(), p.y()) for p in sur.last_area]
+    rng = np.random.default_rng(3)
+    checked = 0
+    for r, c in zip(rng.integers(0, ny, 400), rng.integers(0, nx, 400)):
+        x = ox + meta["x0"] + c * meta["dx"]
+        y = oy + meta["y0"] - r * meta["dy"]
+        inside = _inside(corners, x, y)
+        if abs(x - X0 - 50) > 49.9 or not inside:
+            if not inside:
+                assert np.isnan(h[:, r, c]).all()
+            continue
+        dem = _gdal_value(env["paths"][0], x, y)
+        assert h[0, r, c] == pytest.approx(dem, abs=1e-4)
+        checked += 1
+    assert checked > 100
+    # the server: page, data, safety
+    url = browser_urls[-1]
+    base = url.rsplit("/", 1)[0]
+    status, headers, body = _http(url)
+    assert status == 200 and b"importmap" in body
+    assert headers["Cache-Control"] == "no-store"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert url.startswith("http://127.0.0.1:")
+    assert _http(base + "/scene.json")[2] == dock._surface.server._scene_json
+    status, _, body = _http(base + "/heights.bin")
+    assert status == 200 and body == data
+    status, headers, body = _http(base + "/lib/three/three.module.js", method="HEAD")
+    assert status == 200 and body == b"" and int(headers["Content-Length"]) > 100_000
+    port = url.split(":")[2].split("/")[0]
+    assert _http("http://127.0.0.1:{}/wrongtoken/index.html".format(port))[0] == 404
+    assert _http(base + "/../metadata.txt")[0] == 404
+    assert _http(base + "/%2e%2e/metadata.txt")[0] == 404
+    assert _http(base + "/scene.json", method="POST", data=b"x")[0] == 405
+
+    def huge():
+        s = socket.create_connection(("127.0.0.1", int(port)), timeout=10)
+        s.sendall(b"GET /" + b"a" * 20000 + b" HTTP/1.1\r\n")
+        reply = s.recv(100)
+        s.close()
+        return reply
+    assert _in_thread(huge).startswith(b"HTTP/1.1 431")
+
+
+def test_other_crs_partly_outside_and_nodata(env, browser_urls, tmp_path):
+    """A DEM in geographic coordinates (the grid is then in the map's metric
+    CRS), an area partly outside it and a no-data hole."""
+    from qgis.core import QgsRasterLayer
+    src = env["paths"][0]
+    holed = str(tmp_path / "dem_hole.tif")
+    ds = gdal.Translate(holed, src)
+    b = ds.GetRasterBand(1)
+    arr = b.ReadAsArray()
+    b.SetNoDataValue(-9999.0)
+    arr[100:200, 300:400] = -9999.0                       # 10 m x 10 m hole
+    b.WriteArray(arr)
+    gt = ds.GetGeoTransform()
+    ds = None
+    geo = str(tmp_path / "dem_geo.tif")
+    gdal.Warp(geo, holed, dstSRS="EPSG:4326", srcNodata=-9999.0, dstNodata=-9999.0,
+              resampleAlg="near")
+    lyr = QgsRasterLayer(geo, "DEM lat/lon", "gdal")
+    assert lyr.isValid() and lyr.crs().isGeographic()
+    QgsProject.instance().addMapLayer(lyr)
+    plugin = env["plugin"]
+    plugin.run()
+    dock = plugin.dock
+    dock.session.reset()
+    dock.session.add_layers([lyr])
+    dock.act_3d.trigger()
+    # from 20 m west of the DEM (outside) to the middle, around the hole
+    hole_x = gt[0] + 350 * gt[1]
+    hole_y = gt[3] + 150 * gt[5]
+    ring = [(X0 - 20, Y0 - 2), (hole_x + 15, Y0 - 2), (hole_x + 15, Y0 - 40), (X0 - 20, Y0 - 40)]
+    _draw_area(env, dock, ring)
+    _wait_for(lambda: browser_urls)
+    meta, data = _scene(dock)
+    nx, ny = meta["nx"], meta["ny"]
+    h = np.frombuffer(data, dtype="<f4").reshape(ny, nx)
+    ox, oy, oz = meta["origin"]
+    xs = ox + meta["x0"] + np.arange(nx) * meta["dx"]
+    ys = oy + meta["y0"] - np.arange(ny) * meta["dy"]
+    # the grid is in the map's projected CRS (metres), not degrees
+    assert abs(ox - X0) < 200 and abs(oy - Y0) < 200
+    assert meta["dx"] < 1.0
+    # the area starts 20 m west of the DEM, the grid only at the DEM's edge
+    west_edge = ox + meta["x0"] - meta["dx"] / 2
+    assert X0 - 1.0 < west_edge < X0 + 0.5
+    assert np.isnan(h[:, xs < X0]).all()
+    # the hole is empty, around it there is ground matching the source DEM
+    hc = np.argmin(np.abs(xs - hole_x))
+    hr = np.argmin(np.abs(ys - hole_y))
+    assert np.isnan(h[hr, hc])
+    inner = (xs > X0 + 3) & (xs < hole_x - 8)
+    vals = h[:, inner]
+    assert np.isfinite(vals).mean() > 0.95
+    r, c = ny // 2, int(np.nonzero(inner)[0][5])
+    assert h[r, c] == pytest.approx(_gdal_value(src, xs[c], ys[r]), abs=0.15)
+    dock.session.reset()
+    QgsProject.instance().removeMapLayer(lyr.id())
+
+
+def test_esc_cancels_and_restores_the_previous_tool(env, browser_urls):
+    dock = _dock(env)
+    canvas = env["iface"].canvas
+    dock.start_drawing()                                  # Draw line is active
+    assert canvas.mapTool() is dock.map_tool
+    dock.act_3d.trigger()
+    tool = dock._surface.tool
+    assert canvas.mapTool() is tool
+    _draw_area(env, dock, [(X0 + 10, Y0 - 10), (X0 + 40, Y0 - 10)], finish=False)
+    _key(tool, Qt.Key.Key_Escape)
+    assert canvas.mapTool() is dock.map_tool              # back to drawing profiles
+    assert tool.points == [] and not dock.act_3d.isChecked()
+    # clicking the button again while drawing the area also stops it
+    dock.act_3d.trigger()
+    assert canvas.mapTool() is tool
+    dock.act_3d.trigger()
+    assert canvas.mapTool() is dock.map_tool
+    dock._exit_tool()
+    assert not browser_urls
+
+
+def test_cancelled_dialog_changes_nothing(env, monkeypatch):
+    from profile_plot.ui import surface3d
+    dock = _dock(env)
+    canvas = env["iface"].canvas
+    before = canvas.mapTool()
+    monkeypatch.setattr(surface3d.SurfaceDialog, "exec", lambda self: 0)
+    dock.act_3d.trigger()
+    assert canvas.mapTool() is before and not dock.act_3d.isChecked()
+
+
+def test_no_rasters_shows_a_hint(env):
+    plugin = env["plugin"]
+    plugin.run()
+    dock = plugin.dock
+    dock.session.reset()
+    env["iface"].bar.clearWidgets()          # the bar skips a repeat of the shown message
+    n = len(env["iface"].messages)
+    dock.act_3d.trigger()
+    assert not dock.act_3d.isChecked()
+    assert "Add a raster first" in env["iface"].messages[n]
+
+
+def test_closing_the_dock_drops_a_read_in_progress(env, browser_urls):
+    dock = _dock(env)
+    dock.act_3d.trigger()
+    _draw_area(env, dock, [(X0 + 5, Y0 - 5), (X0 + 95, Y0 - 5), (X0 + 95, Y0 - 38)])
+    sur = dock._surface
+    assert sur.task is not None or browser_urls
+    dock.close()
+    env["app"].processEvents()
+    assert not dock._surface.server or not dock._surface.server.is_listening()
+    time.sleep(0.3)
+    env["app"].processEvents()
+    assert not browser_urls                    # the result was ignored
+    assert sur.task is None and sur._entries == []
+    env["plugin"].run()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_browser_viewer_draws_and_zooms_to_extent(env, browser_urls, tmp_path):
+    """The real page in headless Chromium (software WebGL): it loads, the
+    overlay clears, no console errors, and zoom to full extent keeps every
+    corner of the surface on screen."""
+    probe = subprocess.run(["node", "-e", "require('playwright')"], capture_output=True)
+    if probe.returncode != 0:
+        pytest.skip("needs the playwright Node package")
+    dock = _dock(env)
+    dock.act_3d.trigger()
+    _draw_area(env, dock, [(X0 + 5, Y0 - 5), (X0 + 95, Y0 - 8), (X0 + 90, Y0 - 38),
+                           (X0 + 50, Y0 - 20), (X0 + 8, Y0 - 36)])
+    _wait_for(lambda: browser_urls)
+    p = subprocess.Popen(["node", BROWSER_CHECK, browser_urls[-1], str(tmp_path / "v.png")],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    _wait_for(lambda: p.poll() is not None, timeout=90)
+    out, err = p.communicate()
+    result = json.loads(out.strip().splitlines()[-1])
+    assert result["ok"], (result, err)
+    assert result["errors"] == []
+    assert result["overlay"] is None
+    assert [s["name"] for s in result["surfaces"]] == ["LiDAR DEM", "1% AEP WSE", "5% AEP WSE"]
+    assert result["surfaces"][0]["ground"] and result["surfaces"][0]["triangles"] > 1000
+    assert result["startOnScreen"] and result["homeOnScreen"] and result["dblclickOnScreen"]
+    assert not result["zoomedOnScreen"]        # it really had zoomed in before Home
+    assert result["exag"] == 6
+    assert (tmp_path / "v.png").stat().st_size > 10_000

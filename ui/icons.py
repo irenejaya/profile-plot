@@ -7,8 +7,8 @@ palette so they follow light and dark themes.
 import os
 
 from qgis.core import QgsApplication
-from qgis.PyQt.QtCore import QByteArray, QRect, QRectF, Qt
-from qgis.PyQt.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
+from qgis.PyQt.QtCore import QByteArray, QPointF, QRect, QRectF, Qt
+from qgis.PyQt.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPalette, QPixmap
 from qgis.PyQt.QtWidgets import QApplication
 
 try:
@@ -130,4 +130,39 @@ def color_swatch(color, size=SWATCH_SIZE):
         paint_swatch(p, QRect(0, 0, size, size), color)
         p.end()
         icon.addPixmap(pm)
+    return icon
+
+
+def text_icon(text, widget, width, height):
+    """``text`` in bold as a ``width`` x ``height`` icon (the "3D" button).
+
+    The font shrinks until the letters fit, and they are centred on the ink
+    itself (``tightBoundingRect``) rather than the line height, so the icon
+    sits level with the drawn icons beside it; plain button text would sit
+    a couple of pixels lower.  Drawn in the palette's button text colour
+    (dimmed when disabled), so it suits dark themes too."""
+    font = QFont(widget.font())
+    font.setBold(True)
+    font.setPixelSize(height)
+    ink = QFontMetricsF(font).tightBoundingRect(text)
+    while font.pixelSize() > 6 and (ink.width() > width - 1 or ink.height() > height - 5):
+        font.setPixelSize(font.pixelSize() - 1)
+        ink = QFontMetricsF(font).tightBoundingRect(text)
+    pal = widget.palette()
+    icon = QIcon()
+    for mode, group in ((QIcon.Mode.Normal, QPalette.ColorGroup.Active),
+                        (QIcon.Mode.Disabled, QPalette.ColorGroup.Disabled)):
+        color = pal.color(group, QPalette.ColorRole.ButtonText)
+        for ratio in (1.0, 2.0):            # crisp on standard and high-DPI screens
+            pm = QPixmap(round(width * ratio), round(height * ratio))
+            pm.setDevicePixelRatio(ratio)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            p.setFont(font)
+            p.setPen(color)
+            p.drawText(QPointF((width - ink.width()) / 2 - ink.left(),
+                               (height - ink.height()) / 2 - ink.top()), text)
+            p.end()
+            icon.addPixmap(pm, mode)
     return icon
