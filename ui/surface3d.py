@@ -61,14 +61,25 @@ def open_url(url):
 
 class OptionsDialog(QDialog):
     """3D options: which raster is the terrain (the DEM surface) and which
-    of the others are drawn over it.  3D Plot then uses these every time."""
+    of the others are drawn over it.  3D Plot then uses these every time.
+    Nothing is chosen for the user: until a terrain is picked, OK stays
+    disabled."""
 
-    def __init__(self, entries, terrain_uid, hidden_uids, parent=None):
+    def __init__(self, entries, terrain_uid, hidden_uids, parent=None, first_time=False):
         super().__init__(parent)
         self.setWindowTitle("3D options")
         lay = QVBoxLayout(self)
+        if first_time:
+            intro = QLabel("Set up 3D Plot first: choose which raster is the terrain. "
+                           "Change it later with 3D options, next to 3D Plot.")
+            intro.setWordWrap(True)
+            lay.addWidget(intro)
+            lay.addSpacing(4)
         lay.addWidget(QLabel("Terrain (DEM surface):"))
         self.terrain = QComboBox()
+        if not any(e.uid == terrain_uid for e in entries):
+            # nothing chosen yet (a combo's own placeholder text is not drawn in Qt 5)
+            self.terrain.addItem("Choose a raster\u2026", None)
         for entry in entries:
             self.terrain.addItem(icons.color_swatch(entry.color), entry.name, entry.uid)
         self.terrain.setToolTip("Drawn as the ground, shaded by height")
@@ -84,6 +95,7 @@ class OptionsDialog(QDialog):
                              else Qt.CheckState.Checked)
             self.list.addItem(it)
         self.list.itemDoubleClicked.connect(self._toggle)
+        self.list.setMinimumHeight(self.list.sizeHintForRow(0) * 3 + 6 if entries else 60)
         lay.addWidget(self.list, 1)
         self.empty = QLabel("No other rasters added.")
         self.empty.setEnabled(False)
@@ -96,15 +108,18 @@ class OptionsDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.buttons)
+        self.ok = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.terrain.currentIndexChanged.connect(self._sync_list)
-        idx = self.terrain.findData(terrain_uid)
-        self.terrain.setCurrentIndex(idx if idx >= 0 else 0)
+        self.terrain.setCurrentIndex(max(0, self.terrain.findData(terrain_uid)))
         self._sync_list()
-        self.resize(340, 320)
+        width = max(360, self.sizeHint().width())
+        self.resize(width, max(300, lay.totalHeightForWidth(width)))
 
     def _sync_list(self, *_):
-        """The terrain is not offered again in the list below it."""
+        """The terrain is not offered again in the list below it; OK needs
+        a terrain."""
         uid = self.terrain_uid()
+        self.ok.setEnabled(uid is not None)
         visible = 0
         for i in range(self.list.count()):
             it = self.list.item(i)
@@ -135,6 +150,8 @@ class OptionsDialog(QDialog):
     def shown_uids(self):
         """uids 3D Plot will read: the terrain first, then the ticked others."""
         terrain = self.terrain_uid()
+        if terrain is None:
+            return []
         hidden = self.hidden_uids()
         others = [self.list.item(i).data(Qt.ItemDataRole.UserRole)
                   for i in range(self.list.count())]
@@ -319,8 +336,7 @@ class Surface3D(QObject):
         self.task = None
         self.generation = 0
         # 3D options: the terrain raster and the other rasters left out.
-        # Unset, the terrain is the first raster in the list and every
-        # other raster is shown.
+        # Nothing is chosen automatically: the first 3D Plot asks.
         self.terrain_uid = None
         self.hidden_uids = set()
         self._prev_tool = None
@@ -328,30 +344,41 @@ class Surface3D(QObject):
 
     # -- the button ---------------------------------------------------------------
 
+    def configured(self):
+        """True once a terrain is chosen and still in the raster list."""
+        return any(e.uid == self.terrain_uid for e in self.dock.session.rasters)
+
     def plot_entries(self):
-        """The rasters 3D Plot reads: the terrain first, then the others."""
+        """The rasters 3D Plot reads: the terrain first, then the others
+        (empty until a terrain is chosen in 3D options)."""
         rasters = list(self.dock.session.rasters)
-        if not rasters:
+        terrain = next((e for e in rasters if e.uid == self.terrain_uid), None)
+        if terrain is None:
             return []
-        terrain = next((e for e in rasters if e.uid == self.terrain_uid), rasters[0])
         return [terrain] + [e for e in rasters
                             if e is not terrain and e.uid not in self.hidden_uids]
 
-    def edit_options(self):
+    def edit_options(self, first_time=False):
         """The 3D options dialog.  Returns True when it was accepted."""
         rasters = list(self.dock.session.rasters)
         if not rasters:
             return False
-        dlg = OptionsDialog(rasters, self.plot_entries()[0].uid, self.hidden_uids, self.dock)
-        if not dlg.exec():
+        terrain = self.terrain_uid if self.configured() else None
+        dlg = OptionsDialog(rasters, terrain, self.hidden_uids, self.dock, first_time)
+        if not dlg.exec() or dlg.terrain_uid() is None:
             return False
         self.terrain_uid = dlg.terrain_uid()
         self.hidden_uids = dlg.hidden_uids()
         return True
 
     def start(self):
-        """Switch straight to drawing the area (the rasters come from
-        3D options).  Returns False when there is nothing to show."""
+        """Switch straight to drawing the area with the rasters from 3D
+        options; the first time (or when the terrain raster was removed)
+        3D options opens first.  Returns False when nothing will be drawn."""
+        if not self.dock.session.rasters:
+            return False
+        if not self.configured() and not self.edit_options(first_time=True):
+            return False
         entries = self.plot_entries()
         if not entries:
             return False
@@ -387,7 +414,13 @@ class Surface3D(QObject):
 
     def _on_area(self, points):
         self.exit_tool()
-        self.plot_area(points, self.plot_entries())
+        entries = self.plot_entries()
+        if not entries:
+            self.last_area = list(points)
+            self._message("The terrain raster was removed from Profile Plot: choose one in "
+                          "3D options.", Qgis.MessageLevel.Warning)
+            return
+        self.plot_area(points, entries)
 
     def plot_area(self, points, entries):
         """Read ``entries`` inside the polygon ``points`` (canvas CRS) in
@@ -465,14 +498,17 @@ class Surface3D(QObject):
                 pass
             self.task = None
 
-    def reset(self):
-        """The dock was closed: drop everything (the next 3D Plot starts a
-        fresh server; an open browser tab keeps what it shows)."""
+    def reset(self, keep_options=False):
+        """The dock was closed: stop drawing and reading and drop the
+        surface (the next 3D Plot starts a fresh server; an open browser
+        tab keeps what it shows).  3D options stay with ``keep_options``
+        (the rasters are kept too)."""
         self.cancel()
         self.exit_tool()
         self.tool.clear()
-        self.terrain_uid = None
-        self.hidden_uids = set()
+        if not keep_options:
+            self.terrain_uid = None
+            self.hidden_uids = set()
         if self.server is not None:
             self.server.stop()
 

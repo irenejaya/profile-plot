@@ -627,6 +627,17 @@ class ProfileSession(QObject):
         self.slopeChanged.emit()
         self.profilesChanged.emit()
 
+    def clear_plot_keep_rasters(self):
+        """Forget the line and the profiles and free cached tiles and open
+        files, but keep the raster list and the slope layer.  Used when the
+        dock is closed with "Keep the rasters" on; files are reopened on
+        the next line."""
+        self.clear_line()
+        self._tails.clear()
+        self._assemblers.clear()
+        self.engine.cache.clear()
+        self.engine.pool.close_all()
+
     def clear_line(self):
         self._provisional = {}
         self._cancel_all_jobs()

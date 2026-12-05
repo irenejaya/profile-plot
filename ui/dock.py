@@ -154,7 +154,8 @@ class ProfileDock(QgsDockWidget):
             "3D Plot\n"
             "Draw an area on the map: the rasters inside it open in 3D in your web browser.\n"
             "Click to add corners, right-click to finish, Backspace to undo, Esc to cancel.\n"
-            "Which raster is the terrain is set in 3D options (the next button).")
+            "The first time, 3D options asks which raster is the terrain; change it "
+            "there later (the next button).")
         self.act_3d_options = QAction(icons.icon("options_3d"), "3D options", self)
         self.act_3d_options.setToolTip(
             "3D options\n"
@@ -319,6 +320,7 @@ class ProfileDock(QgsDockWidget):
         self.table_panel.export_button.clicked.connect(self.export_csv)
         self.table_panel.copied.connect(self._on_table_copied)
         self.closedStateChanged.connect(self._on_closed_state)
+        QgsProject.instance().cleared.connect(self._on_project_cleared)
         t = self.map_tool
         t.startRequested.connect(self._tool_start)
         t.vertexRequested.connect(self._tool_vertex)
@@ -879,23 +881,39 @@ class ProfileDock(QgsDockWidget):
 
     def _on_closed_state(self, closed):
         """Closing the dock resets the tool: nothing that was plotted is
-        kept, so it reopens empty.  Settings are preferences and stay."""
+        kept, so it reopens with an empty plot.  The raster list, slope
+        layer and 3D options stay when "Keep the rasters" is on (the
+        default) until the project is closed.  Settings are preferences
+        and always stay."""
         if closed:
-            self._exit_tool()
-            if self._surface is not None:
-                self._surface.reset()
-            self.map_tool.drawing = False
-            self.act_snap.setChecked(False)
-            self.session.reset()
-            self.plot.reset_view()
-            self.plot.clear_annotations()
+            self._reset(keep_rasters=settings.keep_rasters())
             if self.canvas_item is not None:
-                self.canvas_item.clear()
                 self.canvas_item.setVisible(False)
             self.tabs.setCurrentIndex(0)
-            self._refresh_table()
         elif self.canvas_item is not None:
             self.canvas_item.setVisible(True)
+
+    def _on_project_cleared(self):
+        """The project was closed (or another one is opening): the whole
+        Profile Plot set-up goes, rasters included."""
+        self._reset(keep_rasters=False)
+
+    def _reset(self, keep_rasters):
+        self._exit_tool()
+        if self._surface is not None:
+            self._surface.reset(keep_options=keep_rasters)
+        self.map_tool.drawing = False
+        self.act_snap.setChecked(False)
+        if keep_rasters:
+            self.session.clear_plot_keep_rasters()
+        else:
+            self.session.reset()
+        self.plot.reset_view()
+        self.plot.clear_annotations()
+        if self.canvas_item is not None:
+            self.canvas_item.clear()
+        self._update_placeholder()
+        self._refresh_table()
 
     def cleanup(self):
         """Called when the plugin unloads."""
@@ -911,6 +929,10 @@ class ProfileDock(QgsDockWidget):
             self._surface = None
         try:
             self.canvas.destinationCrsChanged.disconnect(self._sync_canvas_item)
+        except (TypeError, RuntimeError):
+            pass
+        try:
+            QgsProject.instance().cleared.disconnect(self._on_project_cleared)
         except (TypeError, RuntimeError):
             pass
         try:

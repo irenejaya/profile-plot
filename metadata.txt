@@ -17,12 +17,13 @@ tags=profile,elevation,dem,raster,cross section,chainage,flood,water surface,slo
 experimental=False
 deprecated=False
 changelog=1.1
-    - 3D Plot: draw an area on the map and see the ground and water surfaces inside it in 3D in your web browser (pan, rotate, zoom, vertical exaggeration from 4.5x). 3D options (icon next to it) sets which raster is the terrain (DEM surface) and which others are shown, once for every area. Light: nothing loads until it is used, reading runs in the background, drawing happens in the browser, nothing is saved to disk, and it works offline.
+    - 3D Plot: draw an area on the map and see the ground and water surfaces inside it in 3D in your web browser (pan, rotate, zoom, vertical exaggeration from 4.5x). The first time, 3D options (icon next to it) asks which raster is the terrain (DEM surface) and which others to show; after that 3D Plot goes straight to drawing. Long raster names are shown in full. Light: nothing loads until it is used, reading runs in the background, drawing happens in the browser, nothing is saved to disk, and it works offline.
     - Own "Profile Plot" toolbar.
     - Hover: vertical guide with each plot's value and the chainage on the X axis. It stays where the pointer leaves the plot (Esc removes it).
     - Crosshair always sits on the nearest plotted line.
     - Markers: double-click in Hover to leave numbered markers, also shown on the map.
-    - Measure mode: total length, distance, elevation difference and slope between points.
+    - Measure mode: total length, distance, elevation difference and slope between points, with a crosshair that moves freely and snaps to the nearest curve (Shift: free).
+    - Closing the dock keeps the raster list, slope layer and 3D options until the project is closed (Settings: Keep the rasters when the dock is closed, on by default). The plot is always cleared.
     - Snapping toggle for drawing, using the project's snapping setup (off by default, separate from QGIS's snapping button).
     - Plot selected line: click the button, then click a line on the map.
     - Right-click Clear plot.

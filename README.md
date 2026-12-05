@@ -63,9 +63,12 @@ to see each cell as a flat step, choose *Profile line: Steps* in Settings.
   Crosshair always sits on a plotted line and shows its chainage and elevation.
   A yellow dot marks the same station on the map.
 * **Measure in the plot.** Click points on the plot to read Total Length, Δ Distance,
-  Δ Elevation and Slope.
+  Δ Elevation and Slope. A crosshair moves freely and snaps onto a curve when you are close.
 * **3D Plot.** Draw an area on the map and see the DEM, and any water surfaces, inside it in
-  3D in your web browser: pan, rotate, zoom and vertical exaggeration. It works offline.
+  3D in your web browser: pan, rotate, zoom and vertical exaggeration. Choose the terrain once
+  in 3D options. It works offline.
+* **Your rasters stay.** Closing the dock clears the plot but keeps the raster list until you
+  close the project (optional in Settings).
 * **Optional slope layer.** Live length, ΔZ and average slope, in % or m/m.
 * **Exports.** A table tab with CSV export, the line as a temporary layer, and the plot as PNG,
   JPEG, SVG or clipboard.
@@ -104,8 +107,11 @@ or hide it under *View ▸ Toolbars*) and under *Raster ▸ Profile Plot*.
 The profile is ready as soon as you finish, usually within a fraction of a second. To check
 another spot, just click on the map again.
 
-**Closing the dock resets the tool:** the line, the plot, the table, the raster list and the
-slope layer are cleared, so the next time you open it you start fresh. Your Settings are kept.
+**Closing the dock clears the plot:** the line, the plot, the table, markers and measurement
+are cleared, so the next time you open it you draw a new line. The raster list, the slope layer
+and 3D options stay until you close the project (or open another one). To have the dock start
+completely empty each time, untick *Keep the rasters when the dock is closed* in
+[Settings](#settings). Your Settings are always kept.
 
 ## Assign your shortcut
 
@@ -187,7 +193,8 @@ a new line or close the dock.
   | 7th onwards | red |
 
   You can change any of them.
-* The list starts empty each time you open the dock (closing the dock clears it). The panel
+* The list stays when you close the dock and is cleared when you close the project (see
+  *Keep the rasters when the dock is closed* in [Settings](#settings)). The panel
   keeps the width you give it: long names end in "…", and hovering over a name shows it in full.
   Drag the divider beside the plot to widen the panel.
 
@@ -287,7 +294,8 @@ Pick **Measure** (QGIS's ruler icon) next to Hover and Crosshair, then:
 
 | Action | How |
 |---|---|
-| Add a point | click in the plot. Within a few pixels of a curve, the point lands on the curve; hold **Shift** to place it exactly where you click. |
+| Aim | a red dashed crosshair follows the pointer freely. Within a few pixels of a curve (in any direction, so steep banks too) it snaps onto the curve and a ring in the curve's colour shows it; the tooltip gives the point's chainage and elevation. Hold **Shift** to keep it free. |
+| Add a point | click in the plot: the point goes exactly where the crosshair is. |
 | Finish | right-click, double-click or Enter |
 | Undo the last point | Backspace |
 | Clear | Esc, or right-click ▸ *Clear measurement* |
@@ -316,28 +324,33 @@ See the rasters inside an area in 3D: the ground with the water surfaces over it
 
 ![3D Plot: a 1 m LiDAR DEM with a flood surface, in the web browser](docs/images/3d_plot.png)
 
-1. Click **3D Plot** (next to *Plot selected line*) and draw the area on the map straight
-   away: **click** to add corners, **right-click** (or Enter) to finish, **Backspace** to undo
-   the last corner, **Esc** to cancel. At least three corners are needed. Afterwards the map
-   tool you had before comes back. The message bar names the terrain raster it will use.
-2. QGIS reads the rasters in the background (progress shows in the QGIS task bar and QGIS stays
+1. Click **3D Plot** (next to *Plot selected line*). The first time, [3D options](#3d-options)
+   opens: choose which raster is the terrain and click OK. Nothing is chosen for you.
+2. Draw the area on the map: **click** to add corners, **right-click** (or Enter) to finish,
+   **Backspace** to undo the last corner, **Esc** to cancel. At least three corners are needed.
+   Afterwards the map tool you had before comes back. The message bar names the terrain raster
+   it will use.
+3. QGIS reads the rasters in the background (progress shows in the QGIS task bar and QGIS stays
    usable), then the 3D view opens in a new tab of your default web browser.
-3. Draw another area whenever you like: click **3D Plot** again. Each area uses the same
-   [3D options](#3d-options).
+4. Draw another area whenever you like: click **3D Plot** again. It goes straight to drawing,
+   with the same [3D options](#3d-options).
 
 ### 3D options
 
-The icon-only button right after **3D Plot** opens *3D options*:
+The icon-only button right after **3D Plot** opens *3D options*. The first 3D Plot opens it
+too:
 
 ![3D options](docs/images/3d_options.png)
 
-* **Terrain (DEM surface):** the raster drawn as the ground, shaded by height. Until you choose,
-  it is the first raster in the list.
+* **Terrain (DEM surface):** the raster drawn as the ground, shaded by height. It starts as
+  *Choose a raster…*, and OK waits until you pick one. If the terrain raster is later removed
+  from Profile Plot, the next 3D Plot asks again.
 * **Also show:** the other rasters (for example water levels), drawn see-through in their
   Profile Plot colours over the terrain. Untick the ones you don't want. Rasters added later are
   shown until you untick them.
 
-3D Plot uses these for every area you draw, until you change them or close the dock.
+3D Plot uses these for every area you draw, until you change them or close the project
+(or close the dock with *Keep the rasters when the dock is closed* off).
 
 In the browser:
 
@@ -460,9 +473,11 @@ pointer readout and a measurement are not included.
 | Show units | off | Adds `m` to the X axis and your elevation unit to the Y axis, plus units in the tooltips, footer, table and CSV headings. |
 | Elevation unit | `m` | Label used when units are shown, e.g. `m AHD`, `ft`. |
 | Slope unit | % | Average slope in % or m/m. |
+| Keep the rasters when the dock is closed | on | On: closing the dock clears the plot but keeps the raster list, the slope layer and 3D options until the project is closed. Off: closing the dock clears everything, so it reopens empty. |
 
-Settings, the inspection mode and the sampling mode are remembered between sessions. The
-raster list, the line and the plot are not: closing the dock clears them.
+Settings, the inspection mode and the sampling mode are remembered between sessions. The line
+and the plot are not: closing the dock clears them. The raster list is kept while the project
+is open (see above), never saved in the project or between QGIS sessions.
 
 ## Rasters, CRSs and accuracy
 
@@ -541,6 +556,7 @@ software rendering and no graphics card; a laptop GPU is faster.
 | 3D Plot: the browser does not open | QGIS shows the address in the message bar: copy it into your browser. |
 | 3D Plot: *could not start 3D graphics (WebGL)* | Use a current Chrome, Edge or Firefox, with hardware acceleration on. |
 | 3D Plot: *Could not load the 3D surface from QGIS* after reloading the tab | The dock was closed, or QGIS restarted. Draw the area again. |
+| 3D Plot: long raster names | The panel in the browser shows each name in full, wrapped over two lines if needed. |
 | 3D Plot looks coarse | A large area is resampled to keep about 300,000 points per surface. Draw a smaller area to see finer detail. |
 | Plugin Manager says the version is older | You installed a test build with a higher number. Uninstall Profile Plot, then install the ZIP. Your settings are kept. |
 
@@ -608,7 +624,9 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 * Settings, colours, tooltips, image export and the map marker, driven by real mouse events.
 * Snapping with a real layer and project snapping setup, on and off independently of QGIS's own
   snapping button.
-* Measuring with real mouse and keyboard events: curve snap, Shift, finish, undo, clear, pan.
+* Measuring with real mouse and keyboard events: curve snap, Shift, finish, undo, clear, pan;
+  the measure crosshair (free, snapped to the nearest point of a curve on a steep bank, Shift,
+  the guides drawn, a click adding exactly the crosshair's point).
 * Crosshair always on a line, Hover markers in the plot and on the map (add, renumber on remove, clear,
   export, cleared by a new line and by closing the dock), and pointer moves staying under 16 ms
   with 50 markers.
@@ -622,7 +640,8 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
   a DEM in another CRS with a no-data hole; the local server's routes and refusals; closing the
   dock mid-read; and the page itself in headless Chromium (loads, no errors, starts at 4.5×,
   zoom to full extent keeps every corner on screen).
-* The plugin ZIP layout, the own toolbar, and the reset when the dock is closed.
+* The plugin ZIP layout, the own toolbar, closing the dock (rasters, slope layer and 3D options
+  kept by default, everything cleared with the setting off) and closing the project.
 
 ## License
 

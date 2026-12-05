@@ -5,6 +5,7 @@ Skipped automatically when PyQGIS is not importable.
 """
 
 import csv
+import math
 import os
 import time
 
@@ -1141,9 +1142,62 @@ def test_own_toolbar(env):
     assert env["iface"].mw.findChild(QToolBar, "ProfilePlotToolbar") is tb
 
 
+def test_closing_the_dock_keeps_the_rasters(env):
+    """Close the dock with "Keep the rasters" on (the default): the line,
+    plot, table and cached tiles are gone, the raster list and slope layer
+    stay until the project is closed."""
+    from profile_plot.core import settings
+    from profile_plot.ui.settings_dialog import SettingsDialog
+    plugin = env["plugin"]
+    dock = plugin.dock
+    s = dock.session
+    dlg = SettingsDialog(dock)
+    assert dlg.keep_rasters.isChecked() and settings.keep_rasters()
+    if not s.rasters:
+        s.add_layers([lyr for lyr in env["layers"] if _alive(lyr)])
+    names = [e.name for e in s.rasters]
+    s.rasters[1].visible = False
+    s.set_slope(s.rasters[0].uid)
+    draw(env, [(X0, Y), (X0 + 60, Y)])
+    dock.plot.add_marker(20.0)
+    assert s.profiles and s.has_line and len(s.engine.cache) > 0
+    dock.close()
+    env["app"].processEvents()
+    assert not s.profiles and not s.has_line and dock.plot.series == []
+    assert dock.plot.markers == [] and len(s.engine.cache) == 0
+    assert dock.canvas_item.points == [] and not dock.canvas_item.isVisible()
+    assert [e.name for e in s.rasters] == names and not s.rasters[1].visible
+    assert s.slope_uid == s.rasters[0].uid
+    # reopen: the rasters are there, the plot is empty, ready to draw
+    plugin.run()
+    env["app"].processEvents()
+    assert [e.name for e in s.rasters] == names
+    assert dock.raster_panel.tree.topLevelItemCount() == len(names)
+    assert "Press Draw line" in dock.plot.placeholder and not s.has_line
+    draw(env, [(X0, Y), (X0 + 50, Y)])
+    assert s.profiles and s.rasters[0].uid in s.profiles
+    s.rasters[1].visible = True
+    # closing the project drops the whole set-up, even with the dock open
+    QgsProject.instance().cleared.emit()
+    env["app"].processEvents()
+    assert not s.rasters and not s.has_line and s.slope_uid is None
+    assert dock.raster_panel.tree.topLevelItemCount() == 0
+    assert "Add rasters" in dock.plot.placeholder
+    # turned off in Settings: saved
+    dlg = SettingsDialog(dock)
+    dlg.keep_rasters.setChecked(False)
+    dlg.accept()
+    assert settings.keep_rasters() is False
+    settings.set("keepRasters", True)
+    s.add_layers([lyr for lyr in env["layers"] if _alive(lyr)])
+
+
 def test_closing_the_dock_resets_the_tool(env):
-    """Close the dock: the line, plot, table, rasters and slope layer are
-    gone and it reopens empty.  (Last test: it restores the rasters.)"""
+    """With "Keep the rasters" off, closing the dock clears everything: the
+    line, plot, table, rasters and slope layer are gone and it reopens
+    empty.  (It restores the rasters for later tests.)"""
+    from profile_plot.core import settings
+    settings.set("keepRasters", False)
     plugin = env["plugin"]
     dock = plugin.dock
     s = dock.session
@@ -1182,6 +1236,7 @@ def test_closing_the_dock_resets_the_tool(env):
     assert dock.isVisible() and not s.rasters and not s.has_line
     assert "Add rasters" in dock.plot.placeholder
     # restore for any later tests
+    settings.set("keepRasters", True)
     s.add_layers(alive())
 
 
@@ -1538,6 +1593,63 @@ def test_crosshair_always_on_a_line(env):
         assert not plot.grab().isNull()
         assert plot.crosshair_point(x, y + 40)[2] is not None
     plot._cursor = None
+
+
+def test_measure_crosshair_free_and_snapped(env):
+    """Measure mode has a crosshair: free where the pointer is, snapped to
+    the nearest point of a curve within MEASURE_SNAP_PX in any direction
+    (so steep banks snap too), Shift keeps it free; a click adds exactly
+    the point the crosshair shows."""
+    from unittest import mock
+    from profile_plot.ui.plot_widget import MEASURE_SNAP_PX
+    dock, s, plot = _ready_plot(env)
+    dock.act_measure.trigger()
+    dem = s.profiles[s.rasters[0].uid]
+    rect = plot._plot_rect
+    # free: far from every curve
+    fx, fy = rect.center().x(), rect.top() + 3
+    ch, el, series = plot.measure_target(fx, fy)
+    assert series is None
+    assert (ch, el) == pytest.approx(plot._to_data(fx, fy))
+    # the steepest place on the DEM line, on screen
+    chs = np.linspace(2.0, 98.0, 2000)
+    ys = np.array([plot._to_px(c, plot.curve_value(dem, c))[1] for c in chs])
+    k = int(np.nanargmax(np.abs(np.diff(ys))))
+    c0 = float(chs[k])
+    x0, y0 = plot._to_px(c0, plot.curve_value(dem, c0))
+    # 5 px to the side of the line there: too far above/below it for a
+    # vertical-only snap, but close to the line itself
+    px, py = x0 + 5, y0
+    assert plot.snap_to_curve(px, py, True, MEASURE_SNAP_PX)[2] is None
+    ch, el, series = plot.measure_target(px, py)
+    assert series is not None and series.uid == s.rasters[0].uid
+    sx, sy = plot._to_px(ch, el)
+    assert math.hypot(sx - px, sy - py) <= MEASURE_SNAP_PX + 0.5
+    assert el == pytest.approx(plot.curve_value(dem, ch))
+    # Shift: free
+    assert plot.measure_target(px, py, snap=False)[2] is None
+    # painted: dashed red guides through the snapped point, on top of the plot
+    plot._cursor = QPointF(px, py)
+    img = plot.grab().toImage()
+
+    def reddish(x, y):
+        c = img.pixelColor(x, y)
+        return c.red() - c.green() > 60 and c.red() - c.blue() > 60
+    top, bottom = int(rect.top()) + 2, int(rect.bottom()) - 2
+    left, right = int(rect.left()) + 2, int(rect.right()) - 2
+    assert sum(any(reddish(x, y) for x in (int(sx) - 1, int(sx), int(sx) + 1))
+               for y in range(top, bottom)) > 20                     # vertical guide
+    assert sum(any(reddish(x, y) for y in (int(sy) - 1, int(sy), int(sy) + 1))
+               for x in range(left, right)) > 60                     # horizontal guide
+    with mock.patch.object(type(plot), "_shift_down", staticmethod(lambda: True)):
+        assert not plot.grab().isNull()
+    # a click adds exactly the crosshair's point
+    plot.clear_measure()
+    _click(plot, px, py)
+    assert plot.measure_pts[0] == pytest.approx((ch, el))
+    plot.clear_measure()
+    plot._cursor = None
+    dock.act_hover.trigger()
 
 
 def test_crosshair_without_data_shows_nodata(env):

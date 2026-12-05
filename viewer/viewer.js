@@ -120,6 +120,15 @@ function fmt(v) {
   return v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// Put `text` in `el` with line-break chances after _ - . (raster file
+// names often have no spaces); CSS breaks anywhere as a last resort.
+function breakable(el, text) {
+  for (const part of String(text).split(/(?<=[_\-.])/)) {
+    if (el.childNodes.length) el.append(document.createElement('wbr'));
+    el.append(part);
+  }
+}
+
 // ------------------------------------------------------------------- main
 async function main() {
   let loaded;
@@ -255,8 +264,7 @@ async function main() {
     requestRender();
   });
 
-  // ---- panel
-  $('title').textContent = data.title || '3D Plot';
+  // ---- panel (the raster names are listed once, in full, under the heading)
   document.title = data.title ? `3D: ${data.title}` : '3D Plot';
   const cell = Math.max(data.dx, data.dy);
   $('stats').textContent = `${data.nx.toLocaleString()} × ${data.ny.toLocaleString()} grid, ` +
@@ -280,8 +288,8 @@ async function main() {
       : s.info.color;
     const name = document.createElement('span');
     name.className = 'name';
-    name.textContent = s.info.name;
-    name.title = s.info.name;
+    breakable(name, s.info.name);
+    label.title = s.info.name;
     const range = document.createElement('span');
     range.className = 'range';
     range.textContent = `${fmt(s.info.low)} – ${fmt(s.info.high)}`;

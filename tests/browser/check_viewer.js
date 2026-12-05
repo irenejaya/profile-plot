@@ -54,6 +54,14 @@ const { chromium } = require('playwright');
     const allOnScreen = (pts) => pts.every(([x, y]) => Math.abs(x) <= 1.0001 && Math.abs(y) <= 1.0001);
     out.startOnScreen = allOnScreen(await corners());
     out.startExag = await page.evaluate(() => window.__viewer.group.scale.z);
+    Object.assign(out, await page.evaluate(() => {
+      const panel = document.getElementById('controls');
+      return {
+        panelHeading: document.getElementById('title').textContent,
+        panelNames: [...document.querySelectorAll('#surfaces .name')].map((n) => n.textContent),
+        panelScrollsSideways: panel.scrollWidth > panel.clientWidth + 1,
+      };
+    }));
     out.startExagText = await page.evaluate(() => document.getElementById('exag-value').textContent);
     if (shot) await page.screenshot({ path: shot });
     // rotate + zoom in, raise the exaggeration, then Home = zoom to full extent

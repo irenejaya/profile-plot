@@ -47,9 +47,9 @@ def main():
     dock.show()
     app.processEvents()
 
-    # The 3D options dialog
+    # The 3D options dialog, as the first 3D Plot shows it (terrain picked)
     rasters = dock.session.rasters
-    dlg = surface3d.OptionsDialog(rasters, rasters[0].uid, set(), dock)
+    dlg = surface3d.OptionsDialog(rasters, rasters[0].uid, set(), dock, first_time=True)
     dlg.show()
     app.processEvents()
     dlg.grab().save(os.path.join(out, "3d_options.png"))
@@ -58,6 +58,7 @@ def main():
     # An area around the river, read in the background, then the browser
     urls = []
     surface3d.open_url = lambda u: urls.append(u) or True
+    dock._surface3d().terrain_uid = rasters[0].uid       # as set in 3D options
     dock.act_3d.trigger()
     corners = [(2300, 500), (5600, 650), (5700, 2150), (3900, 2350), (2200, 1900)]
     area = [QgsPointXY(M.OX + x, M.OY - y) for x, y in corners]
