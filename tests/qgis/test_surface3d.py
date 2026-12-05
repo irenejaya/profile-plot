@@ -1,4 +1,4 @@
-"""3D Plot in headless QGIS: the button, the raster dialog, the area tool,
+"""3D Plot in headless QGIS: the buttons, 3D options, the area tool,
 the background read, the local server and (when Node + Playwright are
 installed) the browser viewer itself.
 
@@ -52,13 +52,21 @@ def env(tmp_path_factory):
 
 @pytest.fixture
 def browser_urls(monkeypatch):
-    """Capture the URL 3D Plot would open in the web browser, and accept
-    the raster dialog with its default ticks."""
+    """Capture the URL 3D Plot would open in the web browser."""
     from profile_plot.ui import surface3d
     urls = []
     monkeypatch.setattr(surface3d, "open_url", lambda u: urls.append(u) or True)
-    monkeypatch.setattr(surface3d.SurfaceDialog, "exec", lambda self: 1)
     return urls
+
+
+@pytest.fixture
+def no_dialogs(monkeypatch):
+    """Fail if any dialog is shown modally."""
+    from qgis.PyQt.QtWidgets import QDialog
+
+    def boom(self):
+        raise AssertionError("a dialog was shown: " + self.windowTitle())
+    monkeypatch.setattr(QDialog, "exec", boom)
 
 
 def _dock(env, layers=None):
@@ -164,16 +172,24 @@ def test_nothing_3d_is_loaded_until_used(env):
     assert "profile_plot.ui.surface3d" not in sys.modules
     assert "profile_plot.core.surface" not in sys.modules
     assert dock._surface is None
-    # the button sits right after "Plot selected line" and reads "3D Plot"
+    # "3D Plot" sits right after "Plot selected line", then the icon-only
+    # "3D options"
     bar = dock.tabs.widget(0).layout().itemAt(0).layout()
-    actions = [bar.itemAt(i).widget().defaultAction() for i in range(bar.count())
+    buttons = [bar.itemAt(i).widget() for i in range(bar.count())
                if bar.itemAt(i).widget() is not None
                and hasattr(bar.itemAt(i).widget(), "defaultAction")
                and bar.itemAt(i).widget().defaultAction() is not None]
+    actions = [b.defaultAction() for b in buttons]
     i = actions.index(dock.act_select)
-    assert actions[i + 1] is dock.act_3d
+    assert actions[i + 1] is dock.act_3d and actions[i + 2] is dock.act_3d_options
     assert dock.act_3d.text() == "3D Plot" and dock.act_3d.iconText() == "Plot"
     assert not dock.act_3d.icon().isNull()
+    opt = buttons[i + 2]
+    assert opt.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+    assert not dock.act_3d_options.icon().isNull()
+    assert opt.accessibleName() == "3D options"
+    assert "terrain" in dock.act_3d_options.toolTip().lower()
+    assert "profile_plot.ui.surface3d" not in sys.modules
 
 
 def test_text_icon_sits_level():
@@ -191,31 +207,101 @@ def test_text_icon_sits_level():
     assert max(cols) - min(cols) <= 21
 
 
-def test_dialog_lists_added_rasters(env):
+def test_options_dialog_picks_the_terrain(env):
     dock = _dock(env)
-    from profile_plot.ui.surface3d import SurfaceDialog
-    from qgis.PyQt.QtWidgets import QDialogButtonBox
+    from profile_plot.ui.surface3d import OptionsDialog
     rasters = dock.session.rasters
-    rasters[2].visible = False
-    try:
-        checked = {e.uid for e in rasters if e.visible}
-        dlg = SurfaceDialog(rasters, checked)
-        assert dlg.list.count() == 3
-        assert [dlg.list.item(i).text() for i in range(3)] == [e.name for e in rasters]
-        assert dlg.chosen() == [rasters[0].uid, rasters[1].uid]
-        ok = dlg.buttons.button(QDialogButtonBox.StandardButton.Ok)
-        assert ok.text() == "Draw area" and ok.isEnabled()
-        for i in range(3):
-            dlg.list.item(i).setCheckState(Qt.CheckState.Unchecked)
-        assert dlg.chosen() == [] and not ok.isEnabled()
-        dlg.list.item(2).setCheckState(Qt.CheckState.Checked)
-        dlg.list.item(1).setCheckState(Qt.CheckState.Checked)
-        assert dlg.chosen() == [rasters[1].uid, rasters[2].uid]     # list order
-    finally:
-        rasters[2].visible = True
+    a, b, c = (e.uid for e in rasters)
+    dlg = OptionsDialog(rasters, None, set())
+    # the terrain drop-down lists every raster; unset, it is the first
+    assert [dlg.terrain.itemText(i) for i in range(dlg.terrain.count())] == \
+        [e.name for e in rasters]
+    assert dlg.terrain_uid() == a
+    # the terrain is not offered again in the list of others
+    shown = [dlg.list.item(i).text() for i in range(dlg.list.count())
+             if not dlg.list.item(i).isHidden()]
+    assert shown == ["1% AEP WSE", "5% AEP WSE"]
+    assert dlg.shown_uids() == [a, b, c] and dlg.hidden_uids() == set()
+    # pick a water surface as the terrain: the DEM moves into the list
+    dlg.terrain.setCurrentIndex(1)
+    assert dlg.terrain_uid() == b
+    assert dlg.list.item(1).isHidden() and not dlg.list.item(0).isHidden()
+    assert dlg.shown_uids() == [b, a, c]
+    dlg.list.item(2).setCheckState(Qt.CheckState.Unchecked)
+    assert dlg.hidden_uids() == {c} and dlg.shown_uids() == [b, a]
+    dlg.list.item(2).setCheckState(Qt.CheckState.Checked)
+    # the starting state comes from the saved options
+    dlg = OptionsDialog(rasters, c, {a})
+    assert dlg.terrain_uid() == c and dlg.hidden_uids() == {a}
+    assert dlg.shown_uids() == [c, b]
+    # only one raster: just the terrain, and a note instead of the list
+    dlg = OptionsDialog(rasters[:1], None, set())
+    dlg.show()
+    assert dlg.terrain_uid() == a and dlg.shown_uids() == [a]
+    assert dlg.list.isHidden() and not dlg.empty.isHidden()
+    dlg.close()
 
 
-def test_3d_flow_reads_inside_the_area_and_serves_it(env, browser_urls):
+def test_options_are_used_for_every_area(env, browser_urls, monkeypatch):
+    """3D options: set the terrain once, then 3D Plot goes straight to
+    drawing and always reads the terrain first, the other rasters after."""
+    from profile_plot.ui import surface3d
+    dock = _dock(env)
+    rasters = dock.session.rasters
+    a, b, c = (e.uid for e in rasters)
+
+    def accept(self):
+        self.terrain.setCurrentIndex(self.terrain.findData(b))
+        self.list.item(2).setCheckState(Qt.CheckState.Unchecked)       # 5% AEP WSE
+        return 1
+    monkeypatch.setattr(surface3d.OptionsDialog, "exec", accept)
+    dock.act_3d_options.trigger()
+    sur = dock._surface
+    assert sur.terrain_uid == b and sur.hidden_uids == {c}
+    assert [e.name for e in sur.plot_entries()] == ["1% AEP WSE", "LiDAR DEM"]
+    # cancelling the dialog keeps the earlier choice
+    monkeypatch.setattr(surface3d.OptionsDialog, "exec", lambda self: 0)
+    dock.act_3d_options.trigger()
+    assert sur.terrain_uid == b and sur.hidden_uids == {c}
+    # 3D Plot opens no dialog, it goes straight to the area
+    from qgis.PyQt.QtWidgets import QDialog
+    monkeypatch.setattr(QDialog, "exec", lambda self: pytest.fail("a dialog was shown"))
+    dock.act_3d.trigger()
+    assert env["iface"].canvas.mapTool() is sur.tool
+    assert "Terrain: 1% AEP WSE, plus 1 other raster." in env["iface"].messages[-1]
+    for k in range(2):                                       # two areas, same options
+        browser_urls.clear()
+        if k:
+            dock.act_3d.trigger()
+        _draw_area(env, dock, [(X0 + 5, Y0 - 5), (X0 + 60 + 10 * k, Y0 - 5),
+                               (X0 + 60, Y0 - 35)])
+        _wait_for(lambda: browser_urls)
+        meta, _ = _scene(dock)
+        assert [s["name"] for s in meta["surfaces"]] == ["1% AEP WSE", "LiDAR DEM"]
+    # a raster added later is shown (it was never unticked)
+    dock.session.remove_entry(c)
+    assert [e.name for e in sur.plot_entries()] == ["1% AEP WSE", "LiDAR DEM"]
+    dock.session.add_layers([env["layers"][2]])
+    assert [e.name for e in sur.plot_entries()] == ["1% AEP WSE", "LiDAR DEM", "5% AEP WSE"]
+    # the terrain raster removed: the first raster in the list takes over
+    sur.terrain_uid = "gone"
+    assert sur.plot_entries()[0] is dock.session.rasters[0]
+    sur.terrain_uid = None
+    sur.hidden_uids = set()
+
+
+def test_options_without_rasters_shows_a_hint(env, no_dialogs):
+    plugin = env["plugin"]
+    plugin.run()
+    dock = plugin.dock
+    dock.session.reset()
+    env["iface"].bar.clearWidgets()
+    n = len(env["iface"].messages)
+    dock.act_3d_options.trigger()
+    assert "Add a raster first" in env["iface"].messages[n]
+
+
+def test_3d_flow_reads_inside_the_area_and_serves_it(env, browser_urls, no_dialogs):
     dock = _dock(env)
     canvas = env["iface"].canvas
     canvas.unsetMapTool(canvas.mapTool()) if canvas.mapTool() else None
@@ -369,16 +455,6 @@ def test_esc_cancels_and_restores_the_previous_tool(env, browser_urls):
     assert not browser_urls
 
 
-def test_cancelled_dialog_changes_nothing(env, monkeypatch):
-    from profile_plot.ui import surface3d
-    dock = _dock(env)
-    canvas = env["iface"].canvas
-    before = canvas.mapTool()
-    monkeypatch.setattr(surface3d.SurfaceDialog, "exec", lambda self: 0)
-    dock.act_3d.trigger()
-    assert canvas.mapTool() is before and not dock.act_3d.isChecked()
-
-
 def test_no_rasters_shows_a_hint(env):
     plugin = env["plugin"]
     plugin.run()
@@ -403,7 +479,7 @@ def test_closing_the_dock_drops_a_read_in_progress(env, browser_urls):
     time.sleep(0.3)
     env["app"].processEvents()
     assert not browser_urls                    # the result was ignored
-    assert sur.task is None and sur._entries == []
+    assert sur.task is None and sur.terrain_uid is None and sur.hidden_uids == set()
     env["plugin"].run()
 
 
@@ -432,5 +508,6 @@ def test_browser_viewer_draws_and_zooms_to_extent(env, browser_urls, tmp_path):
     assert result["surfaces"][0]["ground"] and result["surfaces"][0]["triangles"] > 1000
     assert result["startOnScreen"] and result["homeOnScreen"] and result["dblclickOnScreen"]
     assert not result["zoomedOnScreen"]        # it really had zoomed in before Home
+    assert result["startExag"] == 4.5 and result["startExagText"] == "4.5×"
     assert result["exag"] == 6
     assert (tmp_path / "v.png").stat().st_size > 10_000

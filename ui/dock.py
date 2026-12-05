@@ -152,15 +152,22 @@ class ProfileDock(QgsDockWidget):
         self.act_3d.setCheckable(True)
         self.act_3d.setToolTip(
             "3D Plot\n"
-            "Choose rasters, then draw an area on the map: they open in 3D in your web "
-            "browser.\nClick to add corners, right-click to finish, Backspace to undo, "
-            "Esc to cancel.")
+            "Draw an area on the map: the rasters inside it open in 3D in your web browser.\n"
+            "Click to add corners, right-click to finish, Backspace to undo, Esc to cancel.\n"
+            "Which raster is the terrain is set in 3D options (the next button).")
+        self.act_3d_options = QAction(icons.icon("options_3d"), "3D options", self)
+        self.act_3d_options.setToolTip(
+            "3D options\n"
+            "Choose the terrain (DEM surface) and the other rasters 3D Plot shows.")
         bar.addWidget(_tool_button(self.act_draw, True))
         bar.addWidget(_tool_button(self.act_select, True))
         b_3d = _tool_button(self.act_3d, True)
         b_3d.setIconSize(QSize(22, 18))
         b_3d.setAccessibleName("3D Plot")
         bar.addWidget(b_3d)
+        b_3d_options = _tool_button(self.act_3d_options)
+        b_3d_options.setAccessibleName("3D options")
+        bar.addWidget(b_3d_options)
         bar.addWidget(_separator())
 
         self.act_hover = QAction(icons.icon("hover"), "Hover", self)
@@ -286,6 +293,7 @@ class ProfileDock(QgsDockWidget):
         self.act_draw.triggered.connect(self.start_drawing)
         self.act_select.triggered.connect(self.start_picking)
         self.act_3d.triggered.connect(self.start_3d)
+        self.act_3d_options.triggered.connect(self.open_3d_options)
         self.pick_tool.setAction(self.act_select)
         self.pick_tool.picked.connect(self.plot_line_feature)
         self.pick_tool.missed.connect(self._pick_missed)
@@ -400,24 +408,41 @@ class ProfileDock(QgsDockWidget):
         self._activate(self.pick_tool)
         self.act_select.setChecked(True)
 
+    def _surface3d(self):
+        """The 3D Plot controller, created (and its module loaded) on first use."""
+        if self._surface is None:
+            from .surface3d import Surface3D
+            self._surface = Surface3D(self)
+        return self._surface
+
+    def _need_rasters(self):
+        if self.session.rasters:
+            return False
+        self.raster_panel.add_button.setFocus()
+        self.iface.messageBar().pushMessage(
+            "Profile Plot", "Add a raster first (Add raster, or drag layers into the dock).",
+            Qgis.MessageLevel.Info, 3)
+        return True
+
     def start_3d(self, checked=True):
-        """3D Plot: ask which rasters, then draw an area on the map."""
+        """3D Plot: straight to drawing an area on the map (the terrain and
+        other rasters come from 3D options)."""
         if not checked:                      # button clicked again: stop drawing the area
             if self._surface is not None:
                 self._surface.exit_tool()
             return
-        if not self.session.rasters:
+        if self._need_rasters():
             self.act_3d.setChecked(False)
-            self.raster_panel.add_button.setFocus()
-            self.iface.messageBar().pushMessage(
-                "Profile Plot", "Add a raster first (Add raster, or drag layers into the dock).",
-                Qgis.MessageLevel.Info, 3)
             return
-        if self._surface is None:
-            from .surface3d import Surface3D   # nothing 3D is loaded until it is used
-            self._surface = Surface3D(self)
-        if not self._surface.start():
-            self.act_3d.setChecked(self.canvas.mapTool() is self._surface.tool)
+        surface = self._surface3d()
+        if not surface.start():
+            self.act_3d.setChecked(self.canvas.mapTool() is surface.tool)
+
+    def open_3d_options(self):
+        """3D options: which raster is the terrain, which others to show."""
+        if self._need_rasters():
+            return
+        self._surface3d().edit_options()
 
     def _pick_missed(self):
         self.iface.messageBar().pushMessage(

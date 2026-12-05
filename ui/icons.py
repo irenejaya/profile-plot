@@ -38,6 +38,7 @@ _MAP = {
     "settings": (["/mActionOptions.svg"], "settings.svg"),
     "add": (["/mActionAdd.svg", "/symbologyAdd.svg"], "add.svg"),
     "rasters": ([], "rasters.svg"),
+    "options_3d": ([], "options_3d.svg"),
     "save": (["/mActionFileSaveAs.svg", "/mActionFileSave.svg"], None),
     "remove": (["/mActionRemove.svg", "/symbologyRemove.svg"], None),
     "up": (["/mActionArrowUp.svg"], None),

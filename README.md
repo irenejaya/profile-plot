@@ -156,7 +156,8 @@ a new line or close the dock.
 | ☰ Rasters | Shows or hides the raster list (compact layout). |
 | **Draw line** | Starts line capture. Same action as the plugin icon and your shortcut. |
 | **Plot selected line** | Click it, then click a line feature on the map to plot it. The button stays pressed so you can click more lines; Esc or another map tool stops. Picks the nearest line within QGIS's search radius, from the active layer first, then any visible line layer. Layer selections are not changed. Curved lines are segmentised; for a multipart line the first part is used. |
-| **3D Plot** | Asks which of the added rasters to show, then you draw an area on the map; it opens in 3D in your web browser. See [3D Plot](#3d-plot). |
+| **3D Plot** | Draw an area on the map straight away; the rasters inside it open in 3D in your web browser. See [3D Plot](#3d-plot). |
+| 3D options (mountain and gear icon) | Which raster is the terrain (DEM surface) and which others 3D Plot shows. Set once; every area you draw uses it. See [3D options](#3d-options). |
 | **Hover** / **Crosshair** / **Measure** | What the pointer does in the plot, see [Reading the plot](#reading-the-plot) and [Measuring in the plot](#measuring-in-the-plot). Hover is the default; Hover or Crosshair is remembered, Measure is not. |
 | Snapping (QGIS magnet icon) | Snaps the profile line's clicks while drawing. Off each time the dock opens. See [Snapping](#snapping). |
 | Zoom full | Fits the whole profile. |
@@ -315,18 +316,28 @@ See the rasters inside an area in 3D: the ground with the water surfaces over it
 
 ![3D Plot: a 1 m LiDAR DEM with a flood surface, in the web browser](docs/images/3d_plot.png)
 
-1. Click **3D Plot** (next to *Plot selected line*). A small dialog lists the rasters you added
-   to Profile Plot. Tick the ones to show and click **Draw area**. The first one ticked is
-   drawn as the ground, shaded by height; the others (for example water levels) are drawn
-   see-through in their Profile Plot colours.
-
-   ![Choosing the rasters](docs/images/3d_dialog.png)
-
-2. Draw the area on the map: **click** to add corners, **right-click** (or Enter) to finish,
-   **Backspace** to undo the last corner, **Esc** to cancel. At least three corners are needed.
-   Afterwards the map tool you had before comes back.
-3. QGIS reads the rasters in the background (progress shows in the QGIS task bar and QGIS stays
+1. Click **3D Plot** (next to *Plot selected line*) and draw the area on the map straight
+   away: **click** to add corners, **right-click** (or Enter) to finish, **Backspace** to undo
+   the last corner, **Esc** to cancel. At least three corners are needed. Afterwards the map
+   tool you had before comes back. The message bar names the terrain raster it will use.
+2. QGIS reads the rasters in the background (progress shows in the QGIS task bar and QGIS stays
    usable), then the 3D view opens in a new tab of your default web browser.
+3. Draw another area whenever you like: click **3D Plot** again. Each area uses the same
+   [3D options](#3d-options).
+
+### 3D options
+
+The icon-only button right after **3D Plot** opens *3D options*:
+
+![3D options](docs/images/3d_options.png)
+
+* **Terrain (DEM surface):** the raster drawn as the ground, shaded by height. Until you choose,
+  it is the first raster in the list.
+* **Also show:** the other rasters (for example water levels), drawn see-through in their
+  Profile Plot colours over the terrain. Untick the ones you don't want. Rasters added later are
+  shown until you untick them.
+
+3D Plot uses these for every area you draw, until you change them or close the dock.
 
 In the browser:
 
@@ -336,7 +347,7 @@ In the browser:
 | right-drag | rotate |
 | scroll | zoom (towards the pointer) |
 | double-click, **Home**, or the corner button | zoom to the whole area, keeping the viewing angle |
-| *Vertical exaggeration* slider | stretch heights 1× to 10× |
+| *Vertical exaggeration* slider | stretch heights 1× to 10× (starts at 4.5×) |
 | *Overlay opacity* slider | how see-through the surfaces after the first are |
 | ticks in the panel | show or hide each surface |
 | *Reset view* | back to looking north from the south |
@@ -350,9 +361,9 @@ What to know:
   shown at the raster's own resolution. A large area over a fine DEM is resampled to a coarser
   grid automatically, so the 3D view stays smooth on laptop graphics. The panel shows the grid
   and cell size used.
-* **Units:** the 3D view is in metres: in the first raster's CRS when it is projected in metres,
+* **Units:** the 3D view is in metres: in the terrain raster's CRS when it is projected in metres,
   otherwise in your map's CRS, or a local transverse Mercator when that is geographic.
-* **Light:** nothing for 3D is loaded until you click **3D Plot**. Drawing happens in the
+* **Light:** nothing for 3D is loaded until you click **3D Plot** or **3D options**. Drawing happens in the
   browser, outside QGIS, and only when something changes, so it can't freeze QGIS.
 * **Nothing saved:** only the latest surface is kept, in memory, and nothing is written to disk
   or cached. Closing the dock drops it; a browser tab that is already open keeps what it shows.
@@ -577,7 +588,7 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 | `ui/raster_list.py` | Raster table, colour boxes, slope selector, Add raster dialog |
 | `ui/table_view.py` | Table tab |
 | `ui/settings_dialog.py` | The settings dialog |
-| `ui/surface3d.py` | 3D Plot: raster dialog, area tool, background task, opening the browser |
+| `ui/surface3d.py` | 3D Plot: 3D options dialog, area tool, background task, opening the browser |
 | `ui/viewer_server.py` | The tiny local web server for the 3D view (127.0.0.1, random key, no threads) |
 | `viewer/` | The 3D page (`index.html`, `viewer.js`) and three.js in `viewer/lib/three/` |
 | `ui/icons.py`, `icons/` | Icons (QGIS theme icons where available) |
@@ -604,11 +615,13 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 * Hover and crosshair staying where the pointer left the plot, through zooms, and cleared by Esc,
   Measure and a new line.
 * 3D Plot: the grid size and point cap, the polygon mask (concave, holes, partly outside the
-  raster) against a point-by-point check, no-data, packing; the real flow through the dialog,
-  the area tool (undo, too few corners, Esc, previous tool restored) and the background read;
+  raster) against a point-by-point check, no-data, packing; 3D options (terrain drop-down,
+  terrain read first for every area, cancel keeps the choice, rasters added later shown); the
+  real flow straight to the area tool (undo, too few corners, Esc, previous tool restored) and
+  the background read;
   a DEM in another CRS with a no-data hole; the local server's routes and refusals; closing the
-  dock mid-read; and the page itself in headless Chromium (loads, no errors, zoom to full
-  extent keeps every corner on screen).
+  dock mid-read; and the page itself in headless Chromium (loads, no errors, starts at 4.5×,
+  zoom to full extent keeps every corner on screen).
 * The plugin ZIP layout, the own toolbar, and the reset when the dock is closed.
 
 ## License

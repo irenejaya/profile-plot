@@ -53,6 +53,8 @@ const { chromium } = require('playwright');
     });
     const allOnScreen = (pts) => pts.every(([x, y]) => Math.abs(x) <= 1.0001 && Math.abs(y) <= 1.0001);
     out.startOnScreen = allOnScreen(await corners());
+    out.startExag = await page.evaluate(() => window.__viewer.group.scale.z);
+    out.startExagText = await page.evaluate(() => document.getElementById('exag-value').textContent);
     if (shot) await page.screenshot({ path: shot });
     // rotate + zoom in, raise the exaggeration, then Home = zoom to full extent
     await page.mouse.move(550, 350);

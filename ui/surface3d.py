@@ -1,7 +1,8 @@
-"""3D Plot: choose rasters, draw an area, see the surfaces in 3D in the
-web browser.
+"""3D Plot: draw an area, see the rasters inside it in 3D in the web
+browser.  3D options sets which raster is the terrain (the DEM surface)
+and which others are drawn over it.
 
-Nothing here is imported until the 3D Plot button is used.  The rasters are
+Nothing here is imported until 3D Plot or 3D options is used.  The rasters are
 read in a background ``QgsTask`` (one resampled ``block()`` call each, see
 ``core/surface.py``), then handed to a tiny local HTTP server and opened in
 the default web browser, where three.js draws them.  Drawing happens in the
@@ -28,6 +29,7 @@ from qgis.gui import QgsMapTool, QgsRubberBand
 from qgis.PyQt.QtCore import QObject, Qt, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QDesktopServices
 from qgis.PyQt.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QLabel,
@@ -57,54 +59,86 @@ def open_url(url):
 # choosing the rasters
 # ---------------------------------------------------------------------------
 
-class SurfaceDialog(QDialog):
-    """Asks which of the added rasters to show in 3D."""
+class OptionsDialog(QDialog):
+    """3D options: which raster is the terrain (the DEM surface) and which
+    of the others are drawn over it.  3D Plot then uses these every time."""
 
-    def __init__(self, entries, checked_uids, parent=None):
+    def __init__(self, entries, terrain_uid, hidden_uids, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("3D Plot")
+        self.setWindowTitle("3D options")
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Rasters to show in 3D:"))
+        lay.addWidget(QLabel("Terrain (DEM surface):"))
+        self.terrain = QComboBox()
+        for entry in entries:
+            self.terrain.addItem(icons.color_swatch(entry.color), entry.name, entry.uid)
+        self.terrain.setToolTip("Drawn as the ground, shaded by height")
+        lay.addWidget(self.terrain)
+        lay.addSpacing(6)
+        lay.addWidget(QLabel("Also show, see-through in their colours:"))
         self.list = QListWidget()
         for entry in entries:
             it = QListWidgetItem(icons.color_swatch(entry.color), entry.name)
             it.setData(Qt.ItemDataRole.UserRole, entry.uid)
             it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Checked if entry.uid in checked_uids
-                             else Qt.CheckState.Unchecked)
+            it.setCheckState(Qt.CheckState.Unchecked if entry.uid in hidden_uids
+                             else Qt.CheckState.Checked)
             self.list.addItem(it)
-        self.list.itemChanged.connect(self._update_ok)
         self.list.itemDoubleClicked.connect(self._toggle)
         lay.addWidget(self.list, 1)
-        hint = QLabel("The first one ticked is drawn as the ground, the others see-through "
-                      "in their colours.\n\nNext, draw the area on the map: click to add "
-                      "corners, right-click to finish, Backspace to undo, Esc to cancel.")
+        self.empty = QLabel("No other rasters added.")
+        self.empty.setEnabled(False)
+        lay.addWidget(self.empty)
+        hint = QLabel("3D Plot uses these each time you draw an area.")
         hint.setWordWrap(True)
         lay.addWidget(hint)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                         QDialogButtonBox.StandardButton.Cancel)
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Draw area")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.buttons)
-        self._update_ok()
-        self.resize(360, 320)
+        self.terrain.currentIndexChanged.connect(self._sync_list)
+        idx = self.terrain.findData(terrain_uid)
+        self.terrain.setCurrentIndex(idx if idx >= 0 else 0)
+        self._sync_list()
+        self.resize(340, 320)
+
+    def _sync_list(self, *_):
+        """The terrain is not offered again in the list below it."""
+        uid = self.terrain_uid()
+        visible = 0
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            hide = it.data(Qt.ItemDataRole.UserRole) == uid
+            it.setHidden(hide)
+            visible += not hide
+        self.list.setVisible(visible > 0)
+        self.empty.setVisible(visible == 0)
 
     def _toggle(self, item):
         item.setCheckState(Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked
                            else Qt.CheckState.Checked)
 
-    def _update_ok(self, *_):
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.chosen()))
+    def terrain_uid(self):
+        return self.terrain.currentData()
 
-    def chosen(self):
-        """uids of the ticked rasters, in list order."""
-        out = []
+    def hidden_uids(self):
+        """The other rasters left unticked (rasters added later are shown)."""
+        terrain = self.terrain_uid()
+        out = set()
         for i in range(self.list.count()):
             it = self.list.item(i)
-            if it.checkState() == Qt.CheckState.Checked:
-                out.append(it.data(Qt.ItemDataRole.UserRole))
+            uid = it.data(Qt.ItemDataRole.UserRole)
+            if uid != terrain and it.checkState() != Qt.CheckState.Checked:
+                out.add(uid)
         return out
+
+    def shown_uids(self):
+        """uids 3D Plot will read: the terrain first, then the ticked others."""
+        terrain = self.terrain_uid()
+        hidden = self.hidden_uids()
+        others = [self.list.item(i).data(Qt.ItemDataRole.UserRole)
+                  for i in range(self.list.count())]
+        return [terrain] + [u for u in others if u != terrain and u not in hidden]
 
 
 # ---------------------------------------------------------------------------
@@ -284,39 +318,55 @@ class Surface3D(QObject):
         self.server = None
         self.task = None
         self.generation = 0
-        self._entries = []
-        self._last_uids = None
+        # 3D options: the terrain raster and the other rasters left out.
+        # Unset, the terrain is the first raster in the list and every
+        # other raster is shown.
+        self.terrain_uid = None
+        self.hidden_uids = set()
         self._prev_tool = None
         self.last_area = []       # corners of the last area drawn (canvas CRS)
 
     # -- the button ---------------------------------------------------------------
 
-    def start(self):
-        """Ask which rasters to show, then switch to drawing the area.
-        Returns False when the dialog was cancelled."""
+    def plot_entries(self):
+        """The rasters 3D Plot reads: the terrain first, then the others."""
+        rasters = list(self.dock.session.rasters)
+        if not rasters:
+            return []
+        terrain = next((e for e in rasters if e.uid == self.terrain_uid), rasters[0])
+        return [terrain] + [e for e in rasters
+                            if e is not terrain and e.uid not in self.hidden_uids]
+
+    def edit_options(self):
+        """The 3D options dialog.  Returns True when it was accepted."""
         rasters = list(self.dock.session.rasters)
         if not rasters:
             return False
-        uids = {e.uid for e in rasters}
-        checked = ({u for u in self._last_uids if u in uids} if self._last_uids else set())
-        if not checked:
-            checked = {e.uid for e in rasters if e.visible} or {rasters[0].uid}
-        dlg = SurfaceDialog(rasters, checked, self.dock)
+        dlg = OptionsDialog(rasters, self.plot_entries()[0].uid, self.hidden_uids, self.dock)
         if not dlg.exec():
             return False
-        chosen = dlg.chosen()
-        self._last_uids = chosen
-        by_uid = {e.uid: e for e in rasters}
-        self._entries = [by_uid[u] for u in chosen if u in by_uid]
-        if not self._entries:
+        self.terrain_uid = dlg.terrain_uid()
+        self.hidden_uids = dlg.hidden_uids()
+        return True
+
+    def start(self):
+        """Switch straight to drawing the area (the rasters come from
+        3D options).  Returns False when there is nothing to show."""
+        entries = self.plot_entries()
+        if not entries:
             return False
         current = self.canvas.mapTool()
         if current is not self.tool:
             self._prev_tool = current
             self.canvas.setMapTool(self.tool)
         self.canvas.setFocus()
-        self._message("Draw the area for 3D Plot: click to add corners, right-click to "
-                      "finish, Backspace to undo, Esc to cancel.", Qgis.MessageLevel.Info, 4)
+        more = len(entries) - 1
+        self._message("3D Plot: draw the area (click corners, right-click to finish, Backspace "
+                      "to undo, Esc to cancel). Terrain: {}{}.".format(
+                          entries[0].name,
+                          ", plus {} other raster{}".format(more, "" if more == 1 else "s")
+                          if more else ""),
+                      Qgis.MessageLevel.Info, 4)
         return True
 
     def exit_tool(self):
@@ -337,7 +387,7 @@ class Surface3D(QObject):
 
     def _on_area(self, points):
         self.exit_tool()
-        self.plot_area(points, self._entries)
+        self.plot_area(points, self.plot_entries())
 
     def plot_area(self, points, entries):
         """Read ``entries`` inside the polygon ``points`` (canvas CRS) in
@@ -421,8 +471,8 @@ class Surface3D(QObject):
         self.cancel()
         self.exit_tool()
         self.tool.clear()
-        self._entries = []
-        self._last_uids = None
+        self.terrain_uid = None
+        self.hidden_uids = set()
         if self.server is not None:
             self.server.stop()
 
