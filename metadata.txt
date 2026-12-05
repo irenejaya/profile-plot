@@ -4,7 +4,7 @@ qgisMinimumVersion=3.34
 qgisMaximumVersion=4.99
 supportsQt6=True
 description=Fast raster profiles: draw a line and instantly plot every raster (DEM, water surface, ...) along it at native resolution.
-about=Profile Plot draws elevation profiles from any number of rasters along a line you draw on the map or a selected line feature. One shortcut (assign it yourself in Settings > Keyboard Shortcuts) opens the dock and starts drawing. The plot updates live while you draw, including the segment following the mouse. Native-cell sampling walks every pixel the line crosses (nothing is skipped), with optional 1 cm stations and bilinear interpolation. Hover and crosshair inspection, live length / ΔZ / average slope, a table with CSV export and export of the alignment to a temporary layer are included. 3D Plot shows the rasters inside a drawn area in 3D in your web browser, offline. Rendering uses QPainter with cached curves and a background reader with tile caching, so it works offline with no extra dependencies.
+about=Profile Plot draws elevation profiles from any number of rasters along a line you draw on the map or a selected line feature. One shortcut (assign it yourself in Settings > Keyboard Shortcuts) opens the dock and starts drawing. The plot updates live while you draw, including the segment following the mouse. Native-cell sampling walks every pixel the line crosses (nothing is skipped), with optional 1 cm stations and bilinear interpolation. Hover and crosshair inspection, live length / ΔZ / average slope, a table with CSV export and export of the alignment to a temporary layer are included. 3D Plot shows the rasters inside a drawn area in 3D in your web browser, offline, and can lay your QGIS map (street map, aerial photo) on the ground. Rendering uses QPainter with cached curves and a background reader with tile caching, so it works offline with no extra dependencies.
 version=1.1
 author=Irene Jaya
 email=irenejaya1@gmail.com
@@ -18,6 +18,7 @@ experimental=False
 deprecated=False
 changelog=1.1
     - 3D Plot: draw an area on the map and see the ground and water surfaces inside it in 3D in your web browser (pan, rotate, zoom, vertical exaggeration from 4.5x). The first time, 3D options (icon next to it) asks which raster is the terrain (DEM surface) and which others to show; after that 3D Plot goes straight to drawing. Long raster names are shown in full. Light: nothing loads until it is used, reading runs in the background, drawing happens in the browser, nothing is saved to disk, and it works offline.
+    - 3D Plot: Map tick box lays the QGIS map on the ground: QGIS draws the layers showing on its canvas (street map, aerial photo, cadastre; not the rasters shown in 3D) at up to 4096 pixels across, afresh each time it's ticked.
     - Own "Profile Plot" toolbar.
     - Hover: vertical guide with each plot's value and the chainage on the X axis. It stays where the pointer leaves the plot (Esc removes it).
     - Crosshair always sits on the nearest plotted line.

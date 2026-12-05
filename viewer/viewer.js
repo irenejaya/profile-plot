@@ -9,6 +9,8 @@
 // holes and everything outside the area. The first surface is shaded like
 // ground; the others (for example water levels) are see-through in their
 // Profile Plot colours. Frames are drawn only when something changes.
+// Ticking Map asks QGIS to draw its map (map?...) and lays that image on the
+// ground in place of the height colours.
 
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
@@ -16,6 +18,10 @@ import { MapControls } from 'three/addons/controls/MapControls.js';
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
 const COLORS = { groundLow: 0x9fae84, groundHigh: 0xcbb08a };
+const MAP_POLL_MS = 500;  // how often to ask whether QGIS has finished drawing the map
+// The map stays lit, so slopes still show, but a little dimmed: the lights
+// add up to slightly more than white on flat ground.
+const MAP_TINT = 0.9;
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,6 +46,9 @@ async function loadScene() {
 }
 
 // One surface as a triangle mesh; ``ground`` colours it by elevation.
+// ``data.map`` is where the QGIS map image lies, [west, south, east, north];
+// the ground's uv runs from its north-west corner, like the image's rows, so
+// the image needs no flipping.
 function buildSurface(data, heights, index, ground) {
   const { nx, ny, dx, dy, x0, y0 } = data;
   const originZ = data.origin[2];
@@ -48,6 +57,8 @@ function buildSurface(data, heights, index, ground) {
   const h = heights.subarray(index * n, (index + 1) * n);
   const positions = new Float32Array(n * 3);
   const colors = ground ? new Float32Array(n * 3) : null;
+  const uvs = ground && data.map ? new Float32Array(n * 2) : null;
+  const [west, south, east, north] = data.map || [0, 0, 1, 1];
   const span = Math.max(info.high - info.low, 1e-6);
   const lowColor = new THREE.Color(COLORS.groundLow);
   const highColor = new THREE.Color(COLORS.groundHigh);
@@ -58,9 +69,15 @@ function buildSurface(data, heights, index, ground) {
       const i = r * nx + c;
       const v = h[i];
       const valid = Number.isFinite(v);
-      positions[i * 3] = x0 + c * dx;
-      positions[i * 3 + 1] = y0 - r * dy;
+      const x = x0 + c * dx;
+      const y = y0 - r * dy;
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = valid ? v - originZ : 0;
+      if (uvs) {
+        uvs[i * 2] = (x - west) / (east - west);
+        uvs[i * 2 + 1] = (north - y) / (north - south);
+      }
       if (colors) {
         color.lerpColors(lowColor, highColor, valid ? (v - info.low) / span : 0);
         color.toArray(colors, i * 3);
@@ -90,6 +107,7 @@ function buildSurface(data, heights, index, ground) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   if (colors) geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setIndex(new THREE.BufferAttribute(tri.slice(0, k), 1));
   geometry.computeVertexNormals();
 
@@ -114,6 +132,15 @@ function setOverlayOpacity(surfaces, percent) {
     material.transparent = transparent;
     material.depthWrite = !transparent;
   }
+}
+
+// The QGIS map in place of the height colours, or back to them with null.
+function setGroundMap(ground, texture) {
+  const material = ground.mesh.material;
+  material.map = texture;
+  material.vertexColors = !texture;
+  material.color.setScalar(texture ? MAP_TINT : 1);
+  material.needsUpdate = true;
 }
 
 function fmt(v) {
@@ -281,6 +308,7 @@ async function main() {
     box.checked = true;
     box.autocomplete = 'off';
     box.addEventListener('change', () => { s.mesh.visible = box.checked; requestRender(); });
+    s.box = box;
     const swatch = document.createElement('span');
     swatch.className = 'swatch';
     swatch.style.background = s.ground
@@ -297,6 +325,87 @@ async function main() {
     list.append(label);
   }
   $('opacity-box').hidden = surfaces.length < 2;
+  const ground = surfaces.find((s) => s.ground) || null;
+  if (!ground || !data.map) $('show-map').disabled = true;
+
+  // ---- the QGIS map on the ground
+  // Each tick has QGIS draw the map afresh, so it shows what the QGIS map
+  // shows now; the last one stays up meanwhile.
+  let mapTexture = null;
+  let mapRequest = 0;  // bumped on every tick and untick, so stale replies are ignored
+  const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+  async function fetchMapImage(request) {
+    let url = `map?scene=${data.sceneId}&draw=1`;
+    for (;;) {
+      let response;
+      try {
+        response = await fetch(url, { cache: 'no-store' });
+      } catch (error) {
+        throw new Error('Could not reach QGIS. Is QGIS still open with the plugin loaded?');
+      }
+      if (request !== mapRequest) return null;
+      if (response.status === 202) {
+        url = `map?scene=${data.sceneId}`;
+        await wait(MAP_POLL_MS);
+        if (request !== mapRequest) return null;
+        continue;
+      }
+      if (!response.ok) {
+        const reply = await response.json().catch(() => ({}));
+        throw new Error(reply.message || `QGIS could not draw the map (HTTP ${response.status}).`);
+      }
+      return createImageBitmap(await response.blob());
+    }
+  }
+
+  async function showMap() {
+    const request = ++mapRequest;
+    if (mapTexture) setGroundMap(ground, mapTexture);  // the last map, until the new one is ready
+    $('map-status').textContent = 'QGIS is drawing the map…';
+    let bitmap;
+    try {
+      bitmap = await fetchMapImage(request);
+    } catch (error) {
+      if (request !== mapRequest) return;
+      $('map-status').textContent = error.message;
+      $('show-map').checked = false;
+      setGroundMap(ground, null);
+      requestRender();
+      return;
+    }
+    if (!bitmap) return;
+    if (request !== mapRequest) { bitmap.close(); return; }
+    const texture = new THREE.Texture(bitmap);
+    texture.flipY = false;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = renderer.capabilities.getMaxAnisotropy();  // sharp at low angles
+    texture.needsUpdate = true;
+    if (mapTexture) {
+      mapTexture.dispose();
+      mapTexture.image.close();
+    }
+    mapTexture = texture;
+    setGroundMap(ground, texture);
+    $('map-status').textContent = '';
+    requestRender();
+  }
+
+  $('show-map').addEventListener('change', (event) => {
+    if (event.target.checked) {
+      // The map is laid on the ground, so show the ground.
+      if (!ground.box.checked) {
+        ground.box.checked = true;
+        ground.mesh.visible = true;
+      }
+      showMap();
+    } else {
+      mapRequest++;  // stop waiting for one being drawn
+      setGroundMap(ground, null);
+      $('map-status').textContent = '';
+    }
+    requestRender();
+  });
 
   $('exag').addEventListener('input', (event) => {
     const k = Number(event.target.value);
@@ -332,7 +441,9 @@ async function main() {
   for (const id of ['controls', 'help', 'north', 'zoom-full']) $(id).hidden = false;
   $('overlay').hidden = true;
   requestRender();
-  window.__viewer = { camera, controls, scene, requestRender, bounds, group, surfaces };  // for tests
+  window.__viewer = {  // for tests
+    camera, controls, scene, requestRender, bounds, group, surfaces, ground, renderer, data, THREE,
+  };
 }
 
 main();

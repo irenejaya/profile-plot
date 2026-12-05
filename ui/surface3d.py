@@ -8,8 +8,13 @@ read in a background ``QgsTask`` (one resampled ``block()`` call each, see
 the default web browser, where three.js draws them.  Drawing happens in the
 browser's own process, so it can't freeze QGIS.  Only the latest surface is
 kept, in memory; nothing is written to disk.
+
+Ticking Map in the viewer asks QGIS to draw the layers showing on its map
+canvas over the surface (``QgsMapRendererParallelJob``, on QGIS's own
+threads); the JPEG is kept in memory and laid on the ground by the viewer.
 """
 
+import json
 import logging
 import math
 import os
@@ -20,13 +25,25 @@ from qgis.core import (
     QgsCoordinateTransform,
     QgsCsException,
     QgsGeometry,
+    QgsMapRendererParallelJob,
+    QgsMapSettings,
     QgsPointXY,
     QgsProject,
     QgsRasterProjector,
+    QgsRectangle,
     QgsTask,
 )
 from qgis.gui import QgsMapTool, QgsRubberBand
-from qgis.PyQt.QtCore import QObject, Qt, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QObject,
+    QSize,
+    Qt,
+    QUrl,
+    pyqtSignal,
+)
 from qgis.PyQt.QtGui import QColor, QDesktopServices
 from qgis.PyQt.QtWidgets import (
     QComboBox,
@@ -48,6 +65,7 @@ _log = logging.getLogger(__name__)
 TAG = "Profile Plot"
 VIEWER_DIR = os.path.join(icons.PLUGIN_DIR, "viewer")
 AREA_COLOR = QColor("#e815e8")        # same as the profile line
+MAP_JPEG_QUALITY = 85                 # the QGIS map laid on the 3D ground
 
 
 def open_url(url):
@@ -335,6 +353,19 @@ class Surface3D(QObject):
         self.server = None
         self.task = None
         self.generation = 0
+        # The surface being served: its id (sceneId in scene.json, so a tab
+        # left open from an older one is told it is out of date), its grid
+        # CRS, the rasters it shows, and where the QGIS map image lies.
+        self.surface_id = 0
+        self.surface_crs = None
+        self.surface_layer_ids = set()
+        self.map_extent = None    # (xmin, ymin, xmax, ymax) in the grid CRS
+        self.map_size = None      # (width, height) in pixels
+        # The QGIS map laid on the ground, drawn when the viewer asks for it.
+        self._map_job = None      # QgsMapRendererParallelJob drawing it now
+        self._map_redraw = False  # draw again when that job finishes
+        self._map_image = None    # (surface id, JPEG bytes)
+        self._map_error = None
         # 3D options: the terrain raster and the other rasters left out.
         # Nothing is chosen automatically: the first 3D Plot asks.
         self.terrain_uid = None
@@ -433,7 +464,7 @@ class Surface3D(QObject):
             return False
         canvas_crs = self.canvas.mapSettings().destinationCrs()
         try:
-            _crs, ring, sources = prepare_sources(entries, canvas_crs, points)
+            crs, ring, sources = prepare_sources(entries, canvas_crs, points)
         except (QgsCsException, RuntimeError, IndexError) as exc:
             self._message("Cannot use this area: {}".format(exc), Qgis.MessageLevel.Warning)
             return False
@@ -441,14 +472,17 @@ class Surface3D(QObject):
         self.generation += 1
         gen = self.generation
         title = ", ".join(s.name for s in sources)
+        # Kept for Map: the grid CRS and the rasters the 3D view draws itself.
+        shown = {"crs": crs, "layer_ids": {e.layer_id for e in entries}}
         task = QgsTask.fromFunction(
             "Profile Plot: reading the 3D surface", _read_task, sources, [ring], title,
-            on_finished=lambda exception, result=None, g=gen: self._on_done(g, exception, result))
+            on_finished=lambda exception, result=None, g=gen, shown=shown: self._on_done(
+                g, exception, result, shown))
         self.task = task
         QgsApplication.taskManager().addTask(task)
         return True
 
-    def _on_done(self, gen, exception, result):
+    def _on_done(self, gen, exception, result, shown=None):
         if gen != self.generation:
             return                      # an older area, or the dock was closed
         self.task = None
@@ -466,7 +500,7 @@ class Surface3D(QObject):
         server = self._ensure_server()
         if server is None:
             return
-        server.set_scene(meta, data)
+        self._serve(meta, data, shown or {})
         if not open_url(server.url()):
             self._message("Open {} in your web browser to see the 3D view.".format(server.url()),
                           Qgis.MessageLevel.Warning, 0)
@@ -477,9 +511,130 @@ class Surface3D(QObject):
         self._message(text, Qgis.MessageLevel.Success if not meta.get("notes")
                       else Qgis.MessageLevel.Info)
 
+    def _serve(self, meta, data, shown):
+        """Hand a new surface to the server, with a new id; a map drawn for
+        the previous one no longer applies."""
+        self.surface_id += 1
+        meta["sceneId"] = self.surface_id
+        self.surface_crs = shown.get("crs")
+        self.surface_layer_ids = set(shown.get("layer_ids", ()))
+        extent, size = meta.get("map"), meta.get("mapSize")
+        if extent and size and self.surface_crs is not None:
+            ox, oy = meta["origin"][0], meta["origin"][1]
+            self.map_extent = (extent[0] + ox, extent[1] + oy, extent[2] + ox, extent[3] + oy)
+            self.map_size = (int(size[0]), int(size[1]))
+        else:
+            self.map_extent = self.map_size = None
+        self._map_image = None
+        self._map_error = None
+        self._map_redraw = False  # a redraw asked for by the previous surface
+        self.server.set_scene(meta, data)
+
+    # -- the QGIS map on the ground (Map in the viewer) ------------------------------
+
+    def _on_viewer_map(self, query):
+        """The viewer wants the QGIS map to lay on its ground.
+
+        ``draw=1`` (sent when Map is ticked) starts drawing it afresh, so it
+        matches the QGIS map as it is now.  Until the image is ready the reply
+        is 202 and the viewer asks again; then it is the image, as a JPEG."""
+        if self.surface_id == 0 or query.get("scene") != str(self.surface_id):
+            return self._map_reply(409, "This 3D view is out of date. Reload the page to see "
+                                        "the latest one from QGIS.")
+        if self.map_extent is None:
+            return self._map_reply(404, "There is no surface to lay the map on.")
+        if query.get("draw"):
+            self._map_image = None
+            self._map_error = None
+            if self._map_job is None:
+                self._draw_map()
+            else:
+                self._map_redraw = True  # the running one may predate a change in QGIS
+        if self._map_job is not None:
+            return 202, b"{}", "application/json"
+        if self._map_image is not None and self._map_image[0] == self.surface_id:
+            return 200, self._map_image[1], "image/jpeg"
+        return self._map_reply(404, self._map_error or "The map has not been drawn. Tick Map again.")
+
+    @staticmethod
+    def _map_reply(status, message):
+        return status, json.dumps({"message": message}).encode("utf-8"), "application/json"
+
+    def _map_layers(self):
+        """The layers shown on the QGIS map, top first, less the rasters in
+        this 3D view: it draws those itself (the terrain as the ground)."""
+        skip = self.surface_layer_ids
+        return [layer for layer in self.canvas.layers() if layer.id() not in skip]
+
+    def _draw_map(self):
+        """Draw the QGIS map over the surface's extent, in the background.
+
+        It looks as the map canvas would zoomed to the area (same layers,
+        styles and background, labels and lines the same size relative to the
+        map) but sharper: up to 4096 pixels across, north up, in the grid CRS.
+        QGIS draws it on its own threads; ``_on_map_drawn`` picks it up."""
+        if self.map_extent is None or self.surface_crs is None:
+            return
+        layers = self._map_layers()
+        if not layers:
+            self._map_error = ("No layers are shown on the QGIS map apart from the rasters in "
+                               "this 3D view. Turn on a street map or aerial layer, then tick "
+                               "Map again.")
+            return
+        settings = QgsMapSettings(self.canvas.mapSettings())  # a copy
+        settings.setLayers(layers)
+        settings.setDestinationCrs(self.surface_crs)          # the CRS the grid is in
+        settings.setRotation(0)                               # north up
+        # The image has several times the canvas's pixels, so it gets several
+        # times its DPI, or labels would shrink to specks in the 3D view.
+        canvas_pixels = max(self.canvas.width(), self.canvas.height(), 1)
+        sharper = max(1.0, max(self.map_size) / canvas_pixels)
+        settings.setDevicePixelRatio(1)
+        settings.setOutputDpi(settings.outputDpi() * sharper)
+        settings.setOutputSize(QSize(*self.map_size))
+        settings.setExtent(QgsRectangle(*self.map_extent))
+        background = settings.backgroundColor()
+        background.setAlpha(255)                              # a JPEG has no see-through
+        settings.setBackgroundColor(background)
+
+        job = QgsMapRendererParallelJob(settings)
+        surface_id = self.surface_id
+        job.finished.connect(lambda: self._on_map_drawn(job, surface_id))
+        self._map_job = job
+        job.start()
+
+    def _on_map_drawn(self, job, surface_id):
+        try:
+            job.finished.disconnect()   # frees the lambda, and with it the job
+        except (TypeError, RuntimeError):
+            pass
+        if job is not self._map_job:
+            return                      # cancelled
+        self._map_job = None
+        if self._map_redraw:
+            self._map_redraw = False
+            self._draw_map()
+            return
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        job.renderedImage().save(buffer, "JPG", MAP_JPEG_QUALITY)
+        buffer.close()
+        self._map_image = (surface_id, data.data())  # bytes in Qt5 and Qt6
+
+    def _cancel_map(self):
+        """Stop a map being drawn and forget the last one."""
+        job, self._map_job = self._map_job, None
+        self._map_redraw = False
+        if job is not None:
+            job.cancel()                # waits for its drawing threads to stop
+        self._map_image = None
+        self._map_error = None
+
     def _ensure_server(self):
         if self.server is None:
             self.server = ViewerServer(VIEWER_DIR, self)
+            self.server.set_map_handler(self._on_viewer_map)
         if not self.server.start():
             self._message("3D Plot could not start its local viewer: {}".format(
                 self.server.error_text()), Qgis.MessageLevel.Critical)
@@ -509,6 +664,8 @@ class Surface3D(QObject):
         if not keep_options:
             self.terrain_uid = None
             self.hidden_uids = set()
+        self._cancel_map()
+        self.map_extent = self.map_size = None
         if self.server is not None:
             self.server.stop()
 

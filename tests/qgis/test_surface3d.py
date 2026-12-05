@@ -22,7 +22,7 @@ import pytest
 
 import harness as H
 from osgeo import gdal
-from qgis.core import QgsProject
+from qgis.core import QgsProject, QgsRectangle
 from qgis.PyQt.QtCore import QEvent, Qt
 from qgis.PyQt.QtGui import QKeyEvent
 
@@ -602,3 +602,358 @@ def test_browser_viewer_draws_and_zooms_to_extent(env, browser_urls, tmp_path):
     assert result["startExag"] == 4.5 and result["startExagText"] == "4.5×"
     assert result["exag"] == 6
     assert (tmp_path / "v.png").stat().st_size > 10_000
+
+
+# ---------------------------------------------------------------------------
+# Map: the QGIS map laid on the 3D ground
+# ---------------------------------------------------------------------------
+
+KERB_X = X0 + 30.15          # the DEM's narrow kerb runs north-south here
+MAP_CHECK = os.path.join(H.ROOT, "tests", "browser", "check_map.js")
+
+
+def _basemap():
+    """A red street (1 m wide, labelled) over the DEM's kerb and a pale
+    parcel west of it, as memory layers in the project's CRS."""
+    from qgis.core import (QgsFeature, QgsFillSymbol, QgsGeometry, QgsLineSymbol,
+                           QgsPalLayerSettings, QgsPointXY, QgsSingleSymbolRenderer,
+                           QgsVectorLayer, QgsVectorLayerSimpleLabeling)
+    streets = QgsVectorLayer("LineString?crs=EPSG:%d&field=name:string" % H.EPSG,
+                             "Streets", "memory")
+    f = QgsFeature(streets.fields())
+    f.setAttributes(["Kerb St"])
+    f.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(KERB_X, Y0 - 1),
+                                              QgsPointXY(KERB_X, Y0 - 39)]))
+    streets.dataProvider().addFeatures([f])
+    line = QgsLineSymbol.createSimple({"color": "255,0,0,255", "width": "1.0",
+                                       "width_unit": "MapUnit"})
+    streets.setRenderer(QgsSingleSymbolRenderer(line))
+    labels = QgsPalLayerSettings()
+    labels.fieldName = "name"
+    labels.enabled = True
+    streets.setLabeling(QgsVectorLayerSimpleLabeling(labels))
+    streets.setLabelsEnabled(True)
+    parcels = QgsVectorLayer("Polygon?crs=EPSG:%d" % H.EPSG, "Parcels", "memory")
+    g = QgsFeature(parcels.fields())
+    g.setGeometry(QgsGeometry.fromRect(QgsRectangle(X0 + 8, Y0 - 36, X0 + 25, Y0 - 4)))
+    parcels.dataProvider().addFeatures([g])
+    fill = QgsFillSymbol.createSimple({"color": "255,240,200,255", "outline_color": "120,120,120"})
+    parcels.setRenderer(QgsSingleSymbolRenderer(fill))
+    QgsProject.instance().addMapLayers([streets, parcels])
+    return streets, parcels
+
+
+def _area(x1, y1, x2, y2):
+    from qgis.core import QgsPointXY
+    return [QgsPointXY(x1, y1), QgsPointXY(x2, y1), QgsPointXY(x2, y2), QgsPointXY(x1, y2)]
+
+
+def _serve_area(dock, browser_urls, area):
+    sur = dock._surface3d()
+    before = sur.surface_id
+    browser_urls.clear()
+    assert sur.plot_area(area, sur.plot_entries())
+    _wait_for(lambda: browser_urls and sur.surface_id > before)
+    return sur
+
+
+def _map_until_ready(base, sid, draw=True):
+    """Ask for the map like the viewer does; returns (status, body, polls)."""
+    url = "{}/map?scene={}{}".format(base, sid, "&draw=1" if draw else "")
+    polls = 0
+    while True:
+        status, headers, body = _http(url)
+        if status != 202:
+            return status, headers, body, polls
+        polls += 1
+        url = "{}/map?scene={}".format(base, sid)
+        _wait_for(lambda: True)
+
+
+def _image(body):
+    from qgis.PyQt.QtGui import QImage
+    img = QImage.fromData(body, "JPG")
+    assert not img.isNull()
+    return img
+
+
+def _is_red(c):
+    return c.red() > 150 and c.green() < 110 and c.blue() < 110
+
+
+def _red_at(img, sur, x, y, crs=None):
+    """Is the map image red at (x, y), given in the project CRS?"""
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsPointXY
+    if crs is not None:
+        xf = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:%d" % H.EPSG), crs,
+                                    QgsProject.instance())
+        p = xf.transform(QgsPointXY(x, y))
+        x, y = p.x(), p.y()
+    west, south, east, north = sur.map_extent
+    w, h = sur.map_size
+    col = int((x - west) / (east - west) * w)
+    row = int((north - y) / (north - south) * h)
+    return _is_red(img.pixelColor(col, row))
+
+
+@pytest.fixture
+def basemap(env):
+    streets, parcels = _basemap()
+    canvas = env["iface"].canvas
+    old = canvas.layers()
+    canvas.setLayers([streets, parcels] + env["layers"])
+    yield streets, parcels
+    canvas.setLayers(old)
+    QgsProject.instance().removeMapLayers([streets.id(), parcels.id()])
+
+
+def test_map_route_draws_the_canvas_over_the_surface(env, browser_urls, basemap):
+    """map?scene=N&draw=1 has QGIS draw the canvas layers (less the rasters
+    in the 3D view) over the surface: 202 until ready, then a JPEG of the
+    planned size, north up, lined up with the grid."""
+    import gc
+    import weakref
+    streets, parcels = basemap
+    dock = _dock(env)
+    sur = _set_terrain(dock)
+    canvas = env["iface"].canvas
+    sur = _serve_area(dock, browser_urls, _area(X0 + 10, Y0 - 5, X0 + 60, Y0 - 35))
+    assert sur._map_job is None and sur._map_image is None    # nothing drawn until asked
+    meta, _ = _scene(dock)
+    sid = meta["sceneId"]
+    assert sid == sur.surface_id and meta["mapSize"] == list(sur.map_size)
+    ox, oy, _ = meta["origin"]
+    assert meta["map"] == pytest.approx([sur.map_extent[0] - ox, sur.map_extent[1] - oy,
+                                         sur.map_extent[2] - ox, sur.map_extent[3] - oy])
+    # the 3D view's own rasters are left out, the basemap layers stay
+    assert [lyr.name() for lyr in sur._map_layers()] == ["Streets", "Parcels"]
+    base = browser_urls[-1].rsplit("/", 1)[0]
+    # out of date, and not drawn yet
+    status, _, body, _ = _map_until_ready(base, sid - 1)
+    assert status == 409 and b"out of date" in body
+    status, _, body, _ = _map_until_ready(base, sid, draw=False)
+    assert status == 404 and b"Tick Map again" in body
+    assert sur._map_job is None                                # asking alone draws nothing
+    # draw: 202 first, then the image
+    t0 = time.perf_counter()
+    status, headers, body, polls = _map_until_ready(base, sid)
+    elapsed = time.perf_counter() - t0
+    assert status == 200 and headers["Content-Type"] == "image/jpeg" and polls >= 1
+    assert headers["Cache-Control"] == "no-store" and body[:2] == b"\xff\xd8"
+    img = _image(body)
+    assert (img.width(), img.height()) == sur.map_size
+    print("map {} x {} px, {:.0f} KB, {:.2f} s".format(img.width(), img.height(),
+                                                     len(body) / 1024, elapsed))
+    # north up and lined up: the street is red on the kerb, not 3 m beside it
+    for y in (Y0 - 8, Y0 - 20, Y0 - 32):
+        assert _red_at(img, sur, KERB_X, y)
+        assert not _red_at(img, sur, KERB_X - 3, y) and not _red_at(img, sur, KERB_X + 3, y)
+    # the parcel's pale fill west of the street, the white background east
+    c = img.pixelColor(int((X0 + 15 - sur.map_extent[0]) / (sur.map_extent[2] - sur.map_extent[0])
+                           * img.width()), img.height() // 2)
+    assert (c.red(), c.green(), c.blue()) == pytest.approx((255, 240, 200), abs=12)
+    # a second tick while a draw runs: that one is thrown away and the map
+    # drawn again, one job at a time
+    tick = {"scene": str(sid), "draw": "1"}
+    assert sur._on_viewer_map(tick)[0] == 202
+    first = weakref.ref(sur._map_job)
+    assert sur._on_viewer_map(tick)[0] == 202
+    assert sur._map_redraw and sur._map_job is first()
+    _wait_for(lambda: sur._map_job is not None and sur._map_job is not first())
+    assert not sur._map_redraw
+    status, _, body, _ = _map_until_ready(base, sid, draw=False)
+    assert status == 200 and sur._map_job is None and not sur._map_redraw
+    gc.collect()
+    env["app"].processEvents()
+    gc.collect()
+    assert first() is None                                     # no job (or its image) leaks
+    # only the rasters showing: nothing to draw, says so at once
+    canvas.setLayers(env["layers"])
+    status, _, body, _ = _map_until_ready(base, sid)
+    assert status == 404 and b"No layers are shown on the QGIS map" in body
+    canvas.setLayers([streets, parcels] + env["layers"])
+    # a surface without a map extent
+    keep = sur.map_extent
+    sur.map_extent = None
+    status, _, body, _ = _map_until_ready(base, sid)
+    assert status == 404 and b"no surface" in body
+    sur.map_extent = keep
+    # the handler failing never stops the server
+    sur.server.set_map_handler(lambda q: 1 / 0)
+    status, _, body = _http(base + "/map?scene=1")
+    assert status == 500 and b"QGIS could not draw the map" in body
+    assert _http(base + "/scene.json")[0] == 200
+    sur.server.set_map_handler(sur._on_viewer_map)
+    # closing the dock mid-draw: cancelled, the server stops, the image goes
+    assert sur._on_viewer_map(tick)[0] == 202 and sur._map_job is not None
+    dock.close()
+    env["app"].processEvents()
+    assert sur._map_job is None and sur._map_image is None and not sur.server.is_listening()
+    env["plugin"].run()
+
+
+def test_map_lines_up_with_a_dem_in_another_crs(env, browser_urls, basemap, tmp_path):
+    """The DEM in GDA94 / Australian Albers (EPSG:3577), the project and the
+    street in MGA zone 56: the grid and the map are in Albers, and the
+    street, reprojected by QGIS, still lies on the DEM's kerb."""
+    from qgis.core import QgsRasterLayer
+    albers = str(tmp_path / "dem_albers.tif")
+    gdal.Warp(albers, env["paths"][0], dstSRS="EPSG:3577", xRes=0.1, yRes=0.1,
+              resampleAlg="near", srcNodata=-9999.0, dstNodata=-9999.0)
+    lyr = QgsRasterLayer(albers, "DEM Albers", "gdal")
+    assert lyr.isValid() and lyr.crs().authid() == "EPSG:3577"
+    QgsProject.instance().addMapLayer(lyr)
+    streets, parcels = basemap
+    env["iface"].canvas.setLayers([streets, parcels, lyr])
+    dock = _dock(env)
+    dock.session.reset()
+    dock.session.add_layers([lyr])
+    _set_terrain(dock)
+    sur = _serve_area(dock, browser_urls, _area(X0 + 12, Y0 - 6, X0 + 55, Y0 - 34))
+    assert sur.surface_crs.authid() == "EPSG:3577"
+    assert [x.name() for x in sur._map_layers()] == ["Streets", "Parcels"]
+    base = browser_urls[-1].rsplit("/", 1)[0]
+    status, _, body, _ = _map_until_ready(base, sur.surface_id)
+    assert status == 200
+    img = _image(body)
+    crs = sur.surface_crs
+    for y in (Y0 - 10, Y0 - 20, Y0 - 30):
+        assert _red_at(img, sur, KERB_X, y, crs)
+        assert not _red_at(img, sur, KERB_X - 3, y, crs)
+        assert not _red_at(img, sur, KERB_X + 3, y, crs)
+    # ...and the kerb is there in the 3D heights too
+    meta, data = _scene(dock)
+    h = np.frombuffer(data, dtype="<f4").reshape(meta["ny"], meta["nx"])
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsPointXY
+    xf = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:%d" % H.EPSG), crs,
+                                QgsProject.instance())
+    ox, oy, _ = meta["origin"]
+
+    def height(x, y):
+        p = xf.transform(QgsPointXY(x, y))
+        c = int(round((p.x() - ox - meta["x0"]) / meta["dx"]))
+        r = int(round((oy + meta["y0"] - p.y()) / meta["dy"]))
+        return float(h[r, c])
+    for y in (Y0 - 10, Y0 - 20, Y0 - 30):
+        kerb = height(KERB_X, y)
+        assert kerb - height(KERB_X - 1.5, y) > 0.3 and kerb - height(KERB_X + 1.5, y) > 0.3
+    # and in the browser, seen from above
+    result, err = _browser_map(env, dock, browser_urls, sur, tmp_path, crs=crs, align_only=True)
+    assert result["ok"] and result["errors"] == [], (result, err)
+    align = result["align"]
+    assert all(c is not None and c[0] > 120 and c[0] > 2 * c[1] and c[0] > 2 * c[2]
+               for c in align["on"]), align
+    assert all(c is not None and not (c[0] > 120 and c[0] > 2 * c[1]) for c in align["off"]), align
+    dock.session.reset()
+    QgsProject.instance().removeMapLayer(lyr.id())
+
+
+def _browser_points(sur, meta, crs=None):
+    """Points on the red street and 3 m either side, relative to the origin."""
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsPointXY
+    xf = None
+    if crs is not None:
+        xf = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:%d" % H.EPSG), crs,
+                                    QgsProject.instance())
+    ox, oy, _ = meta["origin"]
+
+    def rel(x, y):
+        p = QgsPointXY(x, y)
+        if xf is not None:
+            p = xf.transform(p)
+        return [p.x() - ox, p.y() - oy]
+    ys = (Y0 - 12, Y0 - 20, Y0 - 28)
+    return {"on": [rel(KERB_X, y) for y in ys],
+            "off": [rel(KERB_X + d, y) for y in ys for d in (-3, 3)]}
+
+
+def _browser_map(env, dock, browser_urls, sur, tmp_path, crs=None, align_only=False,
+                 basemap=None):
+    if shutil.which("node") is None or subprocess.run(
+            ["node", "-e", "require('playwright')"], capture_output=True).returncode != 0:
+        pytest.skip("needs Node.js with the playwright package")
+    meta, _ = _scene(dock)
+    ctl = tmp_path / "ctl"
+    ctl.mkdir(exist_ok=True)
+    pts = json.dumps(_browser_points(sur, meta, crs))
+    args = ["node", MAP_CHECK, browser_urls[-1], str(ctl), pts]
+    if align_only:
+        args.append("align-only")
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    canvas = env["iface"].canvas
+    done = set()
+    record = {}
+
+    def serve_commands():
+        for name in sorted(os.listdir(ctl)):
+            if not name.startswith("cmd-") or name in done:
+                continue
+            done.add(name)
+            n = name[4:]
+            command = (ctl / name).read_text()
+            if command == "hide-basemap":
+                canvas.setLayers(env["layers"])
+            elif command == "show-basemap":
+                canvas.setLayers(list(basemap) + env["layers"])
+            elif command == "new-surface":
+                before = sur.surface_id
+                sur.plot_area(_area(X0 + 15, Y0 - 8, X0 + 50, Y0 - 30), sur.plot_entries())
+                _wait_for(lambda: sur.surface_id > before)
+            (ctl / ("ack-" + n)).write_text("ok")
+        if (ctl / "close-when-drawing").exists() and sur._map_job is not None:
+            (ctl / "close-when-drawing").unlink()
+            record["closedWhileDrawing"] = True
+            dock.close()
+        return p.poll() is not None
+    _wait_for(serve_commands, timeout=180)
+    out, err = p.communicate()
+    result = json.loads(out.strip().splitlines()[-1])
+    result.update(record)
+    return result, err
+
+
+def test_browser_map_tick_box(env, browser_urls, basemap, tmp_path):
+    """The Map tick box in headless Chromium: tick, untick, no layers, the
+    last map at once then the new one, rapid toggling, an out-of-date tab,
+    the dock closed mid-draw, and the street on the kerb seen from above."""
+    dock = _dock(env)
+    _set_terrain(dock)
+    sur = _serve_area(dock, browser_urls, _area(X0 + 10, Y0 - 5, X0 + 60, Y0 - 35))
+    size = list(sur.map_size)
+    result, err = _browser_map(env, dock, browser_urls, sur, tmp_path, basemap=basemap)
+    print(json.dumps({k: result.get(k) for k in ("firstMapMs", "align", "size")}))
+    assert result["ok"], (result, err)
+    assert result["errors"] == []
+    assert result["failedRequests"] == 3       # no layers, out of date, QGIS gone
+    start = result["start"]
+    assert not start["checked"] and not start["disabled"] and start["map"] is None
+    assert start["vertexColors"] and start["status"] == ""
+    assert result["groundHiddenBefore"]
+    assert result["drawing"]["status"] == "QGIS is drawing the map…"
+    assert result["drawing"]["groundShown"]                    # ticking Map shows the ground
+    t = result["ticked"]
+    assert t["checked"] and t["map"] == result["size"] == size
+    assert not t["vertexColors"] and t["tint"] == pytest.approx(0.9)
+    # from above, the street's red is on the kerb, and not 3 m beside it
+    align = result["align"]
+    assert all(c is not None and c[0] > 120 and c[0] > 2 * c[1] and c[0] > 2 * c[2]
+               for c in align["on"]), align
+    assert all(c is not None and not (c[0] > 120 and c[0] > 2 * c[1]) for c in align["off"]), align
+    u = result["unticked"]
+    assert not u["checked"] and u["map"] is None and u["vertexColors"] and u["tint"] == 1
+    n = result["noLayers"]
+    assert not n["checked"] and n["map"] is None and "No layers are shown" in n["status"]
+    assert result["retickAtOnce"]["sameAsBefore"] and result["retickAtOnce"]["map"]
+    assert result["retick"]["newMap"] and result["retick"]["status"] == ""
+    r = result["rapid"]
+    assert r["checked"] and r["map"] and r["status"] == ""
+    off = result["rapidOff"]
+    assert not off["checked"] and off["map"] is None and off["status"] == ""
+    s = result["stale"]
+    assert not s["checked"] and "out of date" in s["status"] and s["map"] is None
+    assert not result["second"]["checked"]
+    c = result["closed"]
+    assert result.get("closedWhileDrawing")
+    assert not c["checked"] and "Could not reach QGIS" in c["status"]
+    assert sur._map_job is None and not sur.server.is_listening()
+    env["plugin"].run()

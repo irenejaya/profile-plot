@@ -22,6 +22,8 @@ import math
 import numpy as np
 
 MAX_POINTS = 300_000
+MAP_MAX_PIXELS = 4096  # longest side of the QGIS map image; every laptop GPU takes a 4096 texture
+MAP_MIN_PIXEL = 0.1    # metres per pixel at the finest, so a small area fetches no more tiles than it needs
 
 
 class SurfaceError(Exception):
@@ -182,6 +184,26 @@ def _make_rect(xmin, ymin, xmax, ymax):
     return QgsRectangle(xmin, ymin, xmax, ymax)
 
 
+def map_image_layout(grid, max_pixels=MAP_MAX_PIXELS, min_pixel=MAP_MIN_PIXEL):
+    """Return ``((xmin, ymin, xmax, ymax), width, height)`` for the QGIS map
+    image laid on the 3D ground (the Map tick box).
+
+    ``grid`` holds ``nx, ny, dx, dy`` and ``x0, y0``, the north-west cell
+    centre in absolute grid-CRS coordinates.  The ground mesh runs from the
+    first sample centre to the last, so the image covers that, with square
+    pixels: the extent is widened by under a pixel to fit whole pixels."""
+    west, north = grid["x0"], grid["y0"]
+    east = west + (grid["nx"] - 1) * grid["dx"]
+    south = north - (grid["ny"] - 1) * grid["dy"]
+    span_x, span_y = east - west, north - south
+    pixel = max(max(span_x, span_y) / max_pixels, min_pixel)
+    width = max(1, min(max_pixels, math.ceil(span_x / pixel - 1e-9)))
+    height = max(1, min(max_pixels, math.ceil(span_y / pixel - 1e-9)))
+    cx, cy = (west + east) / 2.0, (south + north) / 2.0
+    half_x, half_y = width * pixel / 2.0, height * pixel / 2.0
+    return (cx - half_x, cy - half_y, cx + half_x, cy + half_y), width, height
+
+
 def read_surfaces(sources, rings, title="", max_points=MAX_POINTS, progress=None,
                   is_canceled=None, make_rect=_make_rect):
     """Read ``sources`` inside the polygon ``rings`` (grid CRS) onto one grid.
@@ -189,8 +211,10 @@ def read_surfaces(sources, rings, title="", max_points=MAX_POINTS, progress=None
     Returns ``(meta, heights_bytes)``, or ``None`` when cancelled.  Raises
     :class:`SurfaceError` with a message for the user when there is nothing
     to show.  ``meta`` holds ``nx, ny, dx, dy``, the centre of the north-west
-    cell relative to the origin (``x0, y0``), the ``origin`` (x, y, z) and
-    one entry per surface (``name, color, low, high, cells``)."""
+    cell relative to the origin (``x0, y0``), the ``origin`` (x, y, z), one
+    entry per surface (``name, color, low, high, cells``) and where the QGIS
+    map image would lie (``map``: west, south, east, north relative to the
+    origin; ``mapSize``: its width and height in pixels)."""
     def cancelled():
         return is_canceled is not None and is_canceled()
 
@@ -252,10 +276,16 @@ def read_surfaces(sources, rings, title="", max_points=MAX_POINTS, progress=None
     ox = float(round((xmin + xmax) / 2.0))
     oy = float(round((ymin + ymax) / 2.0))
     oz = float(math.floor(min(s["low"] for s in surfaces)))
+    # Where the QGIS map image lies, if the viewer asks for it (Map).
+    extent, map_w, map_h = map_image_layout(
+        {"nx": nx, "ny": ny, "dx": dx, "dy": dy, "x0": xmin + dx / 2.0, "y0": ymax - dy / 2.0})
     meta = {
         "nx": nx, "ny": ny, "dx": dx, "dy": dy,
         "x0": xmin + dx / 2.0 - ox, "y0": ymax - dy / 2.0 - oy,
         "origin": [ox, oy, oz],
+        "map": [round(extent[0] - ox, 3), round(extent[1] - oy, 3),
+                round(extent[2] - ox, 3), round(extent[3] - oy, 3)],
+        "mapSize": [map_w, map_h],
         "title": title,
         "surfaces": surfaces,
         "inside": inside,

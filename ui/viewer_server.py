@@ -11,6 +11,9 @@ Routes, all under ``/<token>/``:
 * static files from the plugin's ``viewer`` folder (``index.html`` etc.)
 * ``scene.json`` and ``heights.bin``: the current surface, set with
   :meth:`ViewerServer.set_scene`
+* ``map?scene=N``: the QGIS map image to lay on the ground (Map).  Drawing it
+  takes a second or a few, so the map handler answers 202 until it is ready
+  and the viewer asks again.
 
 Only the latest surface is kept, in memory; nothing is written to disk.
 """
@@ -19,7 +22,7 @@ import json
 import mimetypes
 import os
 import secrets
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from qgis.PyQt.QtCore import QObject
 from qgis.PyQt.QtNetwork import QHostAddress, QTcpServer
@@ -32,11 +35,13 @@ CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
     ".bin": "application/octet-stream",
+    ".jpg": "image/jpeg",
     ".svg": "image/svg+xml",
 }
 
-STATUS_TEXT = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
-               431: "Request Header Fields Too Large"}
+STATUS_TEXT = {200: "OK", 202: "Accepted", 400: "Bad Request", 404: "Not Found",
+               405: "Method Not Allowed", 409: "Conflict", 431: "Request Header Fields Too Large",
+               500: "Internal Server Error"}
 
 
 class ViewerServer(QObject):
@@ -49,6 +54,7 @@ class ViewerServer(QObject):
         self._buffers = {}  # socket -> bytes received so far
         self._scene_json = b""
         self._heights = b""
+        self._map_handler = None
 
     # ------------------------------------------------------------ public
     def start(self):
@@ -80,6 +86,11 @@ class ViewerServer(QObject):
     def clear(self):
         self._scene_json = b""
         self._heights = b""
+
+    def set_map_handler(self, handler):
+        """``handler(query)`` gets the map query as a dict of strings and
+        returns ``(status, body_bytes, content_type)``."""
+        self._map_handler = handler
 
     # ----------------------------------------------------------- sockets
     def _on_new_connection(self):
@@ -136,7 +147,8 @@ class ViewerServer(QObject):
 
     # ------------------------------------------------------------ routes
     def _route(self, target):
-        path = unquote(urlsplit(target).path)
+        parts = urlsplit(target)
+        path = unquote(parts.path)
         prefix = "/{}/".format(self._token)
         if not path.startswith(prefix):
             return 404, b"Not found", "text/plain"
@@ -149,6 +161,15 @@ class ViewerServer(QObject):
             if not self._scene_json:
                 return 404, b"No surface", "text/plain"
             return 200, self._heights, CONTENT_TYPES[".bin"]
+        if name == "map":
+            query = {key: values[0] for key, values in parse_qs(parts.query).items()}
+            try:
+                if self._map_handler is None:
+                    raise RuntimeError("no map handler")
+                return self._map_handler(query)
+            except Exception as exc:  # noqa: BLE001 - never let the map kill the server
+                reply = {"message": "QGIS could not draw the map: {}".format(exc)}
+                return 500, json.dumps(reply).encode("utf-8"), CONTENT_TYPES[".json"]
         return self._static(name)
 
     def _static(self, name):

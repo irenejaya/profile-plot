@@ -66,7 +66,8 @@ to see each cell as a flat step, choose *Profile line: Steps* in Settings.
   Δ Elevation and Slope. A crosshair moves freely and snaps onto a curve when you are close.
 * **3D Plot.** Draw an area on the map and see the DEM, and any water surfaces, inside it in
   3D in your web browser: pan, rotate, zoom and vertical exaggeration. Choose the terrain once
-  in 3D options. It works offline.
+  in 3D options. Tick **Map** to lay your QGIS map (a street map, aerial photo, cadastre,
+  whatever is showing) on the ground. It works offline, apart from online map layers.
 * **Your rasters stay.** Closing the dock clears the plot but keeps the raster list until you
   close the project (optional in Settings).
 * **Optional slope layer.** Live length, ΔZ and average slope, in % or m/m.
@@ -363,6 +364,7 @@ In the browser:
 | *Vertical exaggeration* slider | stretch heights 1× to 10× (starts at 4.5×) |
 | *Overlay opacity* slider | how see-through the surfaces after the first are |
 | ticks in the panel | show or hide each surface |
+| *Map* tick box | lay the QGIS map on the ground (see [Map on the surface](#map-on-the-surface)) |
 | *Reset view* | back to looking north from the south |
 
 What to know:
@@ -376,14 +378,43 @@ What to know:
   and cell size used.
 * **Units:** the 3D view is in metres: in the terrain raster's CRS when it is projected in metres,
   otherwise in your map's CRS, or a local transverse Mercator when that is geographic.
-* **Light:** nothing for 3D is loaded until you click **3D Plot** or **3D options**. Drawing happens in the
-  browser, outside QGIS, and only when something changes, so it can't freeze QGIS.
-* **Nothing saved:** only the latest surface is kept, in memory, and nothing is written to disk
-  or cached. Closing the dock drops it; a browser tab that is already open keeps what it shows.
+* **Light:** nothing for 3D is loaded until you click **3D Plot** or **3D options**, and no map is
+  drawn until you tick **Map**. Drawing happens in the browser, outside QGIS, and only when
+  something changes, so it can't freeze QGIS.
+* **Nothing saved:** only the latest surface, and its map if you ticked **Map**, is kept, in
+  memory, and nothing is written to disk or cached. Closing the dock drops it; a browser tab that
+  is already open keeps what it shows.
 * **Offline and private:** QGIS serves the page itself on `127.0.0.1` only, with a random key in
   the address, and the 3D library is included with the plugin, so no internet is needed and no
-  other page or program can read it.
+  other page or program can read it. **Map** uses your QGIS layers, so online ones such as
+  OpenStreetMap need internet, as they do in QGIS; QGIS fetches their tiles as it does for its own
+  map, and nothing else leaves your computer.
 * **Browser:** any current Chrome, Edge or Firefox with WebGL.
+
+### Map on the surface
+
+Tick **Map** in the 3D panel and QGIS draws the layers showing on its map canvas over the
+surface's area, for example an OpenStreetMap or other XYZ layer, aerial photos, cadastre or
+roads. The viewer lays that image on the terrain in place of the height colours. Hills still
+show through the shading.
+
+* The rasters shown in 3D (the terrain and the others ticked in [3D options](#3d-options)) are
+  left out, because the 3D view draws those itself. Profile Plot's line and markers on the map
+  are not layers, so they aren't in it either; an exported *Profile alignment* layer is, like
+  any other layer you have showing.
+* The image is drawn north up in the 3D view's CRS (see *Units* above), at up to 4096 pixels
+  across and never finer than 0.1 m per pixel. That's about 0.25 m per pixel for a 1 km wide
+  area and 2.5 m for 10 km, so a large area's map is coarser. Labels and line widths come out
+  the size they are on the QGIS map zoomed to the area.
+* Drawing takes a second or a few, longer the first time an online layer fetches its tiles.
+  The panel says *QGIS is drawing the map…* meanwhile.
+* The map is a snapshot. Every tick of **Map** has QGIS draw it again, so after you turn layers
+  on or off in QGIS, untick and tick **Map** to update it. The previous map stays up while the
+  new one is drawn.
+* The map lies on the terrain only. The other surfaces stay see-through over it, and *Overlay
+  opacity* still sets how see-through they are. Ticking **Map** shows the terrain again if you
+  had hidden it.
+* **Map** is off each time the page opens. If no layer is left to draw, it unticks and says so.
 
 ## Sampling modes
 
@@ -539,6 +570,10 @@ and 90 ms to all native values.
 The browser drew that screenshot (255,778 points, about 600,000 triangles) in 0.7 s with
 software rendering and no graphics card; a laptop GPU is faster.
 
+**Map** in the test area (two local vector layers): QGIS drew the 499 × 300 px map in about
+0.02 s, and it showed in the browser about 0.7 s after the tick, most of that the viewer's
+half-second wait before asking again. Online layers take longer, mostly fetching tiles.
+
 ## Troubleshooting
 
 | You see | Why / what to do |
@@ -557,6 +592,11 @@ software rendering and no graphics card; a laptop GPU is faster.
 | 3D Plot: *could not start 3D graphics (WebGL)* | Use a current Chrome, Edge or Firefox, with hardware acceleration on. |
 | 3D Plot: *Could not load the 3D surface from QGIS* after reloading the tab | The dock was closed, or QGIS restarted. Draw the area again. |
 | 3D Plot: long raster names | The panel in the browser shows each name in full, wrapped over two lines if needed. |
+| 3D Plot, Map: *No layers are shown on the QGIS map apart from the rasters in this 3D view* | Map draws your other layers only. Turn on a street map, aerial photo or other layer in QGIS, then tick **Map** again. |
+| 3D Plot, Map: a layer I just turned on is missing | The map is a snapshot. Untick and tick **Map** to have QGIS draw it again. |
+| 3D Plot, Map: *This 3D view is out of date* | You drew a newer area since this tab opened. Reload the tab. |
+| 3D Plot, Map: *Could not reach QGIS* | The dock was closed, or QGIS was closed. Draw the area again. |
+| 3D Plot, Map: the map is blurry | A large area gets coarser map pixels (at most 4096 across). Draw a smaller area. |
 | 3D Plot looks coarse | A large area is resampled to keep about 300,000 points per surface. Draw a smaller area to see finer detail. |
 | Plugin Manager says the version is older | You installed a test build with a higher number. Uninstall Profile Plot, then install the ZIP. Your settings are kept. |
 
@@ -595,7 +635,7 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 | `core/assembly.py` | Joins pieces into profiles; grade; table rows |
 | `core/geometry.py` | CRS choice, chainage, densified pixel-space pieces |
 | `core/export.py` | Temporary layer export and the CSV writer |
-| `core/surface.py` | 3D Plot: reads the rasters inside the area onto one grid (point cap, polygon mask, float32) |
+| `core/surface.py` | 3D Plot: reads the rasters inside the area onto one grid (point cap, polygon mask, float32) and lays out the Map image |
 | `core/settings.py` | Stored preferences |
 | `core/compat.py` | Small helpers so one code base runs on Qt5 and Qt6 |
 | `ui/dock.py` | The dock: toolbar, raster panel, plot, footer, table tab |
@@ -604,12 +644,12 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 | `ui/raster_list.py` | Raster table, colour boxes, slope selector, Add raster dialog |
 | `ui/table_view.py` | Table tab |
 | `ui/settings_dialog.py` | The settings dialog |
-| `ui/surface3d.py` | 3D Plot: 3D options dialog, area tool, background task, opening the browser |
-| `ui/viewer_server.py` | The tiny local web server for the 3D view (127.0.0.1, random key, no threads) |
+| `ui/surface3d.py` | 3D Plot: 3D options dialog, area tool, background task, opening the browser, drawing the Map image |
+| `ui/viewer_server.py` | The tiny local web server for the 3D view and its Map image (127.0.0.1, random key, no threads) |
 | `viewer/` | The 3D page (`index.html`, `viewer.js`) and three.js in `viewer/lib/three/` |
 | `ui/icons.py`, `icons/` | Icons (QGIS theme icons where available) |
 | `scripts/` | `package.py` (plugin ZIP), `benchmark.py`, `screenshot.py`, `mockup_10km.py`, `screenshot_3d.py` |
-| `tests/` | Unit tests; `tests/qgis/` holds the headless QGIS tests and their harness; `tests/browser/` the 3D browser check |
+| `tests/` | Unit tests; `tests/qgis/` holds the headless QGIS tests and their harness; `tests/browser/` the 3D browser checks |
 | `docs/images/` | Screenshots used in this README |
 
 ### What the tests cover
@@ -640,6 +680,12 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
   a DEM in another CRS with a no-data hole; the local server's routes and refusals; closing the
   dock mid-read; and the page itself in headless Chromium (loads, no errors, starts at 4.5×,
   zoom to full extent keeps every corner on screen).
+* 3D Map: the image layout (square pixels covering the mesh, the 4096 px cap, the 0.1 m floor);
+  the map route (nothing drawn until asked, 202 while drawing, the JPEG, out-of-date, no-layer
+  and closed-dock replies); a red street drawn on the QGIS map lying on the DEM's kerb in the
+  image, in the heights and seen from above in the browser, also with the DEM in another CRS;
+  and the tick box in headless Chromium (tick, untick, no layers, the last map at once then the
+  new one, rapid toggling, an out-of-date tab, the dock closed while QGIS draws).
 * The plugin ZIP layout, the own toolbar, closing the dock (rasters, slope layer and 3D options
   kept by default, everything cleared with the setting off) and closing the project.
 

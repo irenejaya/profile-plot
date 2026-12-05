@@ -276,3 +276,66 @@ def test_numpy_fast_path_matches_cell_reads():
         for c in range(2):
             block.setValue(r, c, r * 2 + c)
     np.testing.assert_array_equal(surface.block_to_array(block, 2, 2), [[0, 1], [2, 3]])
+
+
+# ---------------------------------------------------------------------------
+# the QGIS map laid on the ground (Map)
+# ---------------------------------------------------------------------------
+
+def _mesh_extent(grid):
+    west, north = grid["x0"], grid["y0"]
+    return (west, north - (grid["ny"] - 1) * grid["dy"],
+            west + (grid["nx"] - 1) * grid["dx"], north)
+
+
+@pytest.mark.parametrize("grid", [
+    {"nx": 50, "ny": 40, "dx": 1.0, "dy": 1.0, "x0": 1000.5, "y0": 6250079.5},
+    {"nx": 548, "ny": 548, "dx": 18.25, "dy": 18.25, "x0": 320000.0, "y0": 5810000.0},
+    {"nx": 731, "ny": 410, "dx": 1.37, "dy": 1.37, "x0": 467300.7, "y0": 6946239.3},
+    {"nx": 3, "ny": 900, "dx": 0.5, "dy": 0.5, "x0": 0.25, "y0": 449.75},
+    {"nx": 1, "ny": 1, "dx": 1.0, "dy": 1.0, "x0": 10.0, "y0": 20.0},
+])
+def test_map_image_covers_the_mesh_with_square_pixels(grid):
+    (xmin, ymin, xmax, ymax), w, h = surface.map_image_layout(grid)
+    west, south, east, north = _mesh_extent(grid)
+    px, py = (xmax - xmin) / w, (ymax - ymin) / h
+    assert px == pytest.approx(py, rel=1e-9)                       # square pixels
+    assert max(w, h) <= surface.MAP_MAX_PIXELS
+    assert px >= surface.MAP_MIN_PIXEL - 1e-12
+    # covers the mesh, overhanging it by under a pixel on every side
+    for over in (west - xmin, xmax - east, south - ymin, ymax - north):
+        assert -1e-6 <= over < px
+    assert (xmin + xmax) / 2 == pytest.approx((west + east) / 2)
+    assert (ymin + ymax) / 2 == pytest.approx((south + north) / 2)
+
+
+def test_map_image_sizes():
+    # 50 x 40 cells of 1 m: 49 x 39 m between the first and last centres,
+    # at the finest 0.1 m per pixel
+    grid = {"nx": 50, "ny": 40, "dx": 1.0, "dy": 1.0, "x0": 0.5, "y0": 39.5}
+    (xmin, ymin, xmax, ymax), w, h = surface.map_image_layout(grid)
+    assert (w, h) == (490, 390)
+    assert (xmax - xmin) / w == pytest.approx(0.1)
+    # a large area reaches the 4096 pixel cap on its long side
+    grid = {"nx": 548, "ny": 300, "dx": 18.25, "dy": 18.25, "x0": 0.0, "y0": 0.0}
+    _, w, h = surface.map_image_layout(grid)
+    assert w == surface.MAP_MAX_PIXELS and h < w
+    # about 0.25 m per pixel for 1 km across, 2.5 m for 10 km
+    for span, pixel in ((1000.0, 1000.0 / 4096), (10000.0, 10000.0 / 4096)):
+        grid = {"nx": 501, "ny": 501, "dx": span / 500, "dy": span / 500, "x0": 0.0, "y0": 0.0}
+        (xmin, _, xmax, _), w, _ = surface.map_image_layout(grid)
+        assert (xmax - xmin) / w == pytest.approx(pixel)
+
+
+def test_scene_map_extent_is_the_layout_minus_the_origin():
+    ring = [(1000, 6250000), (1100, 6250000), (1100, 6250080), (1000, 6250080)]
+    src = SurfaceSource("DEM", "#8b5a2b", FakeProvider(plane), 1, (0, 6249000, 5000, 6251000), 1.0)
+    meta, _ = read([src], ring)
+    ox, oy, _ = meta["origin"]
+    extent, w, h = surface.map_image_layout(
+        {"nx": meta["nx"], "ny": meta["ny"], "dx": meta["dx"], "dy": meta["dy"],
+         "x0": meta["x0"] + ox, "y0": meta["y0"] + oy})
+    assert meta["map"] == pytest.approx([extent[0] - ox, extent[1] - oy,
+                                         extent[2] - ox, extent[3] - oy], abs=5e-4)
+    assert all(round(v, 3) == v for v in meta["map"])                # 3 decimals
+    assert meta["mapSize"] == [w, h] == [990, 790]
