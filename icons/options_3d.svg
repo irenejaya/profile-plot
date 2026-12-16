@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <path d="M1.5 15.5 L6 7.5 L9 11 L12.5 3.5 L17 11.5" fill="#8b5a2b" fill-opacity="0.2" stroke="#8b5a2b" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(17.4 17.4) scale(0.56) translate(-12 -12)">
+    <path fill="currentColor" fill-rule="evenodd" d="M10.3 3h3.4l.5 2.4a7 7 0 0 1 1.7 1l2.3-.8 1.7 3-1.8 1.6a7 7 0 0 1 0 2l1.8 1.6-1.7 3-2.3-.8a7 7 0 0 1-1.7 1L13.7 21h-3.4l-.5-2.4a7 7 0 0 1-1.7-1l-2.3.8-1.7-3 1.8-1.6a7 7 0 0 1 0-2L4.1 10.2l1.7-3 2.3.8a7 7 0 0 1 1.7-1z M15 12a3 3 0 1 0-6 0a3 3 0 1 0 6 0z"/>
+  </g>
+</svg>

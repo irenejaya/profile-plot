@@ -32,9 +32,11 @@ from ..core.compat import flag_int
 TOOLTIP_ALPHA = 179
 # Exported raster images are rendered at this multiple of screen resolution.
 EXPORT_SCALE = 2.0
-# Crosshair and Measure: within this many pixels of a curve, lock onto it.
+# Crosshair: within this many pixels of a curve, lock onto it.
 CURVE_SNAP_PX = 6.0
-MEASURE_SNAP_PX = CURVE_SNAP_PX
+# Measure: the crosshair and clicks lock onto the nearest point of a curve
+# within this many pixels in any direction (Shift: free).
+MEASURE_SNAP_PX = 8.0
 # Markers (Hover mode, double-click)
 MARKER_COLOR = QColor(55, 71, 79)
 # A press that moves less than this is a click (adds a point), more pans.
@@ -544,10 +546,62 @@ class ProfilePlotWidget(QWidget):
             return ch, float("nan"), None
         return ch, y, series
 
+    def nearest_on_curves(self, px, py, radius=MEASURE_SNAP_PX):
+        """The nearest point of a drawn curve to pixel (px, py), within
+        ``radius`` pixels in any direction (so steep banks snap too):
+        (chainage, elevation, series), or None.  Each curve is sampled at
+        the pixel columns around the pointer (a few dozen lookups)."""
+        offsets = np.arange(-math.ceil(radius), math.ceil(radius) + 1, dtype=float)
+        best = None
+        for series in self.series:
+            if series.profile is None:
+                continue
+            pts = []
+            for k in offsets:
+                ch = self._to_data(px + k, py)[0]
+                v = self.curve_value(series.profile, ch)
+                pts.append((px + k, self._to_px(ch, v)[1]) if math.isfinite(v) else None)
+            for i, a in enumerate(pts):
+                if a is None:
+                    continue
+                b = pts[i + 1] if i + 1 < len(pts) else None
+                if b is None:                     # a lone sample
+                    qx, qy = a
+                else:                             # nearest on the piece a-b
+                    ax, ay = a
+                    bx, by = b
+                    vx, vy = bx - ax, by - ay
+                    nn = vx * vx + vy * vy
+                    t = ((px - ax) * vx + (py - ay) * vy) / nn if nn > 1e-12 else 0.0
+                    t = min(max(t, 0.0), 1.0)
+                    qx, qy = ax + t * vx, ay + t * vy
+                d = math.hypot(qx - px, qy - py)
+                if d <= radius and (best is None or d < best[0]):
+                    best = (d, qx, series)
+        if best is None:
+            return None
+        _, qx, series = best
+        ch = self._to_data(qx, py)[0]
+        v = self.curve_value(series.profile, ch)
+        if not math.isfinite(v):
+            return None
+        return ch, v, series
+
+    def measure_target(self, px, py, snap=True):
+        """Where the Measure crosshair and a click at pixel (px, py) go:
+        (chainage, elevation, series).  On the nearest curve when one is
+        within MEASURE_SNAP_PX, otherwise free where the pointer is
+        (series None)."""
+        if snap:
+            hit = self.nearest_on_curves(px, py)
+            if hit is not None:
+                return hit
+        ch, y = self._to_data(px, py)
+        return ch, y, None
+
     def measure_point(self, px, py, snap=True):
-        """Data point for a click at pixel (px, py): on the nearest curve
-        when one is within CURVE_SNAP_PX vertically, else where clicked."""
-        ch, y, _ = self.snap_to_curve(px, py, snap)
+        """Data point for a click at pixel (px, py), see measure_target."""
+        ch, y, _ = self.measure_target(px, py, snap)
         return (ch, y)
 
     def add_measure_point(self, px, py, snap=True):
@@ -971,10 +1025,43 @@ class ProfilePlotWidget(QWidget):
                               QColor("#000000"), QColor(0, 0, 0, 70))
             elif self.mode == self.MODE_HOVER:
                 self._paint_hover(p, cur.x(), ch, rect, colors, fm)
+        target = None
+        if (self.mode == self.MODE_MEASURE and self._cursor is not None
+                and rect.contains(self._cursor) and self.length > 0):
+            target = self.measure_target(self._cursor.x(), self._cursor.y(),
+                                         not self._shift_down())
+            ch = target[0]
+            self._paint_measure_guides(p, rect, target)
         if self.measure_pts:
             self._paint_measure(p, rect, fm)
+        if target is not None:
+            hx, hy = self._to_px(target[0], target[1])
+            self._tooltip(p, QPointF(hx, hy), self.crosshair_text(target[0], target[1]),
+                          QColor(255, 255, 255, TOOLTIP_ALPHA), QColor("#000000"),
+                          QColor(0, 0, 0, 70))
         if visible and self.show_legend:
             self._paint_readout(p, visible, ch, fm, colors)
+
+    def _paint_measure_guides(self, p, rect, target):
+        """Measure crosshair: dashed lines through the point a click would
+        add; a ring in the curve's colour when it is snapped to a curve."""
+        ch, ye, snapped = target
+        x, y = self._to_px(ch, ye)
+        guide = QColor(MEASURE_COLOR)
+        guide.setAlpha(150)
+        pen = QPen(guide)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        p.save()
+        p.setClipRect(rect)
+        p.setPen(pen)
+        p.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+        p.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+        if snapped is not None:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(QPen(snapped.color, 2.0))
+            p.setBrush(QColor(255, 255, 255, 200))
+            p.drawEllipse(QPointF(x, y), 4.5, 4.5)
+        p.restore()
 
     def crosshair_text(self, chainage, elevation):
         """Crosshair tooltip, e.g. ``x[50.00], y[78.50]``."""

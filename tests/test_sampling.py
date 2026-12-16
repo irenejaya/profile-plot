@@ -388,7 +388,16 @@ def test_package_zip_installs_as_profile_plot(tmp_path):
     for required in ("profile_plot/__init__.py", "profile_plot/plugin.py",
                      "profile_plot/metadata.txt", "profile_plot/icon.svg",
                      "profile_plot/core/sampling.py", "profile_plot/ui/dock.py",
-                     "profile_plot/icons/hover.svg"):
+                     "profile_plot/icons/hover.svg",
+                     # 3D Plot: the browser viewer and three.js with its licence
+                     "profile_plot/core/surface.py", "profile_plot/ui/surface3d.py",
+                     "profile_plot/ui/viewer_server.py", "profile_plot/viewer/index.html",
+                     "profile_plot/viewer/viewer.js",
+                     "profile_plot/viewer/lib/three/three.module.js",
+                     "profile_plot/viewer/lib/three/three.core.js",
+                     "profile_plot/viewer/lib/three/LICENSE",
+                     "profile_plot/viewer/lib/three/addons/controls/MapControls.js",
+                     "profile_plot/viewer/lib/three/addons/controls/OrbitControls.js"):
         assert required in names
     assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
     assert not any(n.startswith(("profile_plot/tests", "profile_plot/docs",

@@ -13,7 +13,7 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACKAGE = "profile_plot"
 INCLUDE = ("__init__.py", "plugin.py", "metadata.txt", "icon.svg", "LICENSE",
-           "README.md", "core", "ui", "icons")
+           "README.md", "core", "ui", "icons", "viewer")
 
 
 def version():

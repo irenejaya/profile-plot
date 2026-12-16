@@ -47,6 +47,11 @@ DEFAULT_X_TITLE = "Chainage"
 DEFAULT_Y_TITLE = "Elevation"
 
 
+def keep_rasters():
+    """Closing the dock keeps the raster list (until the project is closed)."""
+    return get("keepRasters", True, bool)
+
+
 def show_ab():
     return get("showAB", False, bool)
 

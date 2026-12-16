@@ -15,6 +15,7 @@ from ..core.settings import (
     DEFAULT_X_TITLE,
     DEFAULT_Y_TITLE,
     LINE_STYLES,
+    keep_rasters,
     SLOPE_UNITS,
     line_style,
     set,
@@ -32,8 +33,9 @@ class SettingsDialog(QDialog):
     """Legend and A/B map labels (both off by default), profile line style (smooth by default),
     axis titles (Chainage / Elevation by default), units (hidden by
     default; when shown, chainage is in metres and the elevation unit is
-    the text entered here, default "m") and the slope unit (% by default,
-    or m/m)."""
+    the text entered here, default "m"), the slope unit (% by default,
+    or m/m) and whether closing the dock keeps the rasters (on by
+    default)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -76,6 +78,13 @@ class SettingsDialog(QDialog):
         self.slope_unit.setCurrentIndex(max(0, self.slope_unit.findData(slope_unit())))
         self.slope_unit.setToolTip("Unit of the average slope in the footer")
         form.addRow("Slope unit", self.slope_unit)
+        self.keep_rasters = QCheckBox("Keep the rasters when the dock is closed")
+        self.keep_rasters.setToolTip(
+            "On: closing the dock clears the plot but keeps the raster list, the slope layer\n"
+            "and 3D options, until the project is closed.\n"
+            "Off: closing the dock clears everything, so it reopens empty.")
+        self.keep_rasters.setChecked(keep_rasters())
+        form.addRow(self.keep_rasters)
         lay.addLayout(form)
         note = QLabel("Chainage is always measured in metres.")
         note.setEnabled(False)
@@ -97,4 +106,5 @@ class SettingsDialog(QDialog):
         set("slopeUnit", self.slope_unit.currentData())
         set("showUnits", self.show_units.isChecked())
         set("unit", self.unit.text().strip() or "m")
+        set("keepRasters", self.keep_rasters.isChecked())
         super().accept()

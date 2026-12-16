@@ -33,15 +33,16 @@ to see each cell as a flat step, choose *Profile line: Steps* in Settings.
 7. [Snapping](#snapping)
 8. [Reading the plot](#reading-the-plot)
 9. [Measuring in the plot](#measuring-in-the-plot)
-10. [Sampling modes](#sampling-modes)
-11. [Length, ΔZ and average slope](#length-δz-and-average-slope)
-12. [Table and CSV export](#table-and-csv-export)
-13. [Exporting the line and the plot](#exporting-the-line-and-the-plot)
-14. [Settings](#settings)
-15. [Rasters, CRSs and accuracy](#rasters-crss-and-accuracy)
-16. [Speed](#speed)
-17. [Troubleshooting](#troubleshooting)
-18. [Development](#development)
+10. [3D Plot](#3d-plot)
+11. [Sampling modes](#sampling-modes)
+12. [Length, ΔZ and average slope](#length-δz-and-average-slope)
+13. [Table and CSV export](#table-and-csv-export)
+14. [Exporting the line and the plot](#exporting-the-line-and-the-plot)
+15. [Settings](#settings)
+16. [Rasters, CRSs and accuracy](#rasters-crss-and-accuracy)
+17. [Speed](#speed)
+18. [Troubleshooting](#troubleshooting)
+19. [Development](#development)
 
 ---
 
@@ -62,7 +63,13 @@ to see each cell as a flat step, choose *Profile line: Steps* in Settings.
   Crosshair always sits on a plotted line and shows its chainage and elevation.
   A yellow dot marks the same station on the map.
 * **Measure in the plot.** Click points on the plot to read Total Length, Δ Distance,
-  Δ Elevation and Slope.
+  Δ Elevation and Slope. A crosshair moves freely and snaps onto a curve when you are close.
+* **3D Plot.** Draw an area on the map and see the DEM, and any water surfaces, inside it in
+  3D in your web browser: pan, rotate, zoom and vertical exaggeration. Choose the terrain once
+  in 3D options. Tick **Map** to lay your QGIS map (a street map, aerial photo, cadastre,
+  whatever is showing) on the ground. It works offline, apart from online map layers.
+* **Your rasters stay.** Closing the dock clears the plot but keeps the raster list until you
+  close the project (optional in Settings).
 * **Optional slope layer.** Live length, ΔZ and average slope, in % or m/m.
 * **Exports.** A table tab with CSV export, the line as a temporary layer, and the plot as PNG,
   JPEG, SVG or clipboard.
@@ -77,7 +84,7 @@ The repository root *is* the plugin (`__init__.py`, `plugin.py`, `metadata.txt`,
 
 | Method | Steps |
 |---|---|
-| Plugin ZIP (recommended) | `python3 scripts/package.py` writes `dist/profile_plot-1.0.zip` (top folder `profile_plot`, without tests and docs). In QGIS: *Plugins ▸ Manage and Install Plugins ▸ Install from ZIP*, choose it, then *Install Plugin*. |
+| Plugin ZIP (recommended) | `python3 scripts/package.py` writes `dist/profile_plot-1.1.zip` (top folder `profile_plot`, without tests and docs). In QGIS: *Plugins ▸ Manage and Install Plugins ▸ Install from ZIP*, choose it, then *Install Plugin*. |
 | GitHub *Download ZIP* | *Code ▸ Download ZIP* on GitHub, then *Install from ZIP* as above. QGIS installs it as `profile-plot-main`. |
 | Git clone | Clone into your plugins folder as `profile_plot`: `git clone https://github.com/irenejaya/profile-plot.git profile_plot`. Find the plugins folder with *Settings ▸ User Profiles ▸ Open Active Profile Folder*, then `python/plugins`. Enable **Profile Plot** in the Plugin Manager. |
 
@@ -101,8 +108,11 @@ or hide it under *View ▸ Toolbars*) and under *Raster ▸ Profile Plot*.
 The profile is ready as soon as you finish, usually within a fraction of a second. To check
 another spot, just click on the map again.
 
-**Closing the dock resets the tool:** the line, the plot, the table, the raster list and the
-slope layer are cleared, so the next time you open it you start fresh. Your Settings are kept.
+**Closing the dock clears the plot:** the line, the plot, the table, markers and measurement
+are cleared, so the next time you open it you draw a new line. The raster list, the slope layer
+and 3D options stay until you close the project (or open another one). To have the dock start
+completely empty each time, untick *Keep the rasters when the dock is closed* in
+[Settings](#settings). Your Settings are always kept.
 
 ## Assign your shortcut
 
@@ -153,6 +163,8 @@ a new line or close the dock.
 | ☰ Rasters | Shows or hides the raster list (compact layout). |
 | **Draw line** | Starts line capture. Same action as the plugin icon and your shortcut. |
 | **Plot selected line** | Click it, then click a line feature on the map to plot it. The button stays pressed so you can click more lines; Esc or another map tool stops. Picks the nearest line within QGIS's search radius, from the active layer first, then any visible line layer. Layer selections are not changed. Curved lines are segmentised; for a multipart line the first part is used. |
+| **3D Plot** | Draw an area on the map straight away; the rasters inside it open in 3D in your web browser. See [3D Plot](#3d-plot). |
+| 3D options (mountain and gear icon) | Which raster is the terrain (DEM surface) and which others 3D Plot shows. Set once; every area you draw uses it. See [3D options](#3d-options). |
 | **Hover** / **Crosshair** / **Measure** | What the pointer does in the plot, see [Reading the plot](#reading-the-plot) and [Measuring in the plot](#measuring-in-the-plot). Hover is the default; Hover or Crosshair is remembered, Measure is not. |
 | Snapping (QGIS magnet icon) | Snaps the profile line's clicks while drawing. Off each time the dock opens. See [Snapping](#snapping). |
 | Zoom full | Fits the whole profile. |
@@ -182,7 +194,8 @@ a new line or close the dock.
   | 7th onwards | red |
 
   You can change any of them.
-* The list starts empty each time you open the dock (closing the dock clears it). The panel
+* The list stays when you close the dock and is cleared when you close the project (see
+  *Keep the rasters when the dock is closed* in [Settings](#settings)). The panel
   keeps the width you give it: long names end in "…", and hovering over a name shows it in full.
   Drag the divider beside the plot to widen the panel.
 
@@ -282,7 +295,8 @@ Pick **Measure** (QGIS's ruler icon) next to Hover and Crosshair, then:
 
 | Action | How |
 |---|---|
-| Add a point | click in the plot. Within a few pixels of a curve, the point lands on the curve; hold **Shift** to place it exactly where you click. |
+| Aim | a red dashed crosshair follows the pointer freely. Within a few pixels of a curve (in any direction, so steep banks too) it snaps onto the curve and a ring in the curve's colour shows it; the tooltip gives the point's chainage and elevation. Hold **Shift** to keep it free. |
+| Add a point | click in the plot: the point goes exactly where the crosshair is. |
 | Finish | right-click, double-click or Enter |
 | Undo the last point | Backspace |
 | Clear | Esc, or right-click ▸ *Clear measurement* |
@@ -304,6 +318,103 @@ Esc, by a new profile line, or by closing the dock.
 ![Measuring in the plot](docs/images/dock_measure.png)
 
 ![Legend switched on](docs/images/dock_legend.png)
+
+## 3D Plot
+
+See the rasters inside an area in 3D: the ground with the water surfaces over it.
+
+![3D Plot: a 1 m LiDAR DEM with a flood surface, in the web browser](docs/images/3d_plot.png)
+
+1. Click **3D Plot** (next to *Plot selected line*). The first time, [3D options](#3d-options)
+   opens: choose which raster is the terrain and click OK. Nothing is chosen for you.
+2. Draw the area on the map: **click** to add corners, **right-click** (or Enter) to finish,
+   **Backspace** to undo the last corner, **Esc** to cancel. At least three corners are needed.
+   Afterwards the map tool you had before comes back. The message bar names the terrain raster
+   it will use.
+3. QGIS reads the rasters in the background (progress shows in the QGIS task bar and QGIS stays
+   usable), then the 3D view opens in a new tab of your default web browser.
+4. Draw another area whenever you like: click **3D Plot** again. It goes straight to drawing,
+   with the same [3D options](#3d-options).
+
+### 3D options
+
+The icon-only button right after **3D Plot** opens *3D options*. The first 3D Plot opens it
+too:
+
+![3D options](docs/images/3d_options.png)
+
+* **Terrain (DEM surface):** the raster drawn as the ground, shaded by height. It starts as
+  *Choose a raster…*, and OK waits until you pick one. If the terrain raster is later removed
+  from Profile Plot, the next 3D Plot asks again.
+* **Also show:** the other rasters (for example water levels), drawn see-through in their
+  Profile Plot colours over the terrain. Untick the ones you don't want. Rasters added later are
+  shown until you untick them.
+
+3D Plot uses these for every area you draw, until you change them or close the project
+(or close the dock with *Keep the rasters when the dock is closed* off).
+
+In the browser:
+
+| Do | To |
+|---|---|
+| left-drag | pan |
+| right-drag | rotate |
+| scroll | zoom (towards the pointer) |
+| double-click, **Home**, or the corner button | zoom to the whole area, keeping the viewing angle |
+| *Vertical exaggeration* slider | stretch heights 1× to 10× (starts at 4.5×) |
+| *Overlay opacity* slider | how see-through the surfaces after the first are |
+| ticks in the panel | show or hide each surface |
+| *Map* tick box | lay the QGIS map on the ground (see [Map on the surface](#map-on-the-surface)) |
+| *Reset view* | back to looking north from the south |
+
+What to know:
+
+* **What is read:** only the cells inside the area. Each raster is read once, in one go, and
+  GDAL does the reading and resampling. A raster in another CRS is reprojected on the fly.
+  Where a raster has no data, or is outside the area, nothing is drawn.
+* **Point cap and resampling:** each surface has at most about 300,000 points. A small area is
+  shown at the raster's own resolution. A large area over a fine DEM is resampled to a coarser
+  grid automatically, so the 3D view stays smooth on laptop graphics. The panel shows the grid
+  and cell size used.
+* **Units:** the 3D view is in metres: in the terrain raster's CRS when it is projected in metres,
+  otherwise in your map's CRS, or a local transverse Mercator when that is geographic.
+* **Light:** nothing for 3D is loaded until you click **3D Plot** or **3D options**, and no map is
+  drawn until you tick **Map**. Drawing happens in the browser, outside QGIS, and only when
+  something changes, so it can't freeze QGIS.
+* **Nothing saved:** only the latest surface, and its map if you ticked **Map**, is kept, in
+  memory, and nothing is written to disk or cached. Closing the dock drops it; a browser tab that
+  is already open keeps what it shows.
+* **Offline and private:** QGIS serves the page itself on `127.0.0.1` only, with a random key in
+  the address, and the 3D library is included with the plugin, so no internet is needed and no
+  other page or program can read it. **Map** uses your QGIS layers, so online ones such as
+  OpenStreetMap need internet, as they do in QGIS; QGIS fetches their tiles as it does for its own
+  map, and nothing else leaves your computer.
+* **Browser:** any current Chrome, Edge or Firefox with WebGL.
+
+### Map on the surface
+
+Tick **Map** in the 3D panel and QGIS draws the layers showing on its map canvas over the
+surface's area, for example an OpenStreetMap or other XYZ layer, aerial photos, cadastre or
+roads. The viewer lays that image on the terrain in place of the height colours. Hills still
+show through the shading.
+
+* The rasters shown in 3D (the terrain and the others ticked in [3D options](#3d-options)) are
+  left out, because the 3D view draws those itself. Profile Plot's line and markers on the map
+  are not layers, so they aren't in it either; an exported *Profile alignment* layer is, like
+  any other layer you have showing.
+* The image is drawn north up in the 3D view's CRS (see *Units* above), at up to 4096 pixels
+  across and never finer than 0.1 m per pixel. That's about 0.25 m per pixel for a 1 km wide
+  area and 2.5 m for 10 km, so a large area's map is coarser. Labels and line widths come out
+  the size they are on the QGIS map zoomed to the area.
+* Drawing takes a second or a few, longer the first time an online layer fetches its tiles.
+  The panel says *QGIS is drawing the map…* meanwhile.
+* The map is a snapshot. Every tick of **Map** has QGIS draw it again, so after you turn layers
+  on or off in QGIS, untick and tick **Map** to update it. The previous map stays up while the
+  new one is drawn.
+* The map lies on the terrain only. The other surfaces stay see-through over it, and *Overlay
+  opacity* still sets how see-through they are. Ticking **Map** shows the terrain again if you
+  had hidden it.
+* **Map** is off each time the page opens. If no layer is left to draw, it unticks and says so.
 
 ## Sampling modes
 
@@ -393,9 +504,11 @@ pointer readout and a measurement are not included.
 | Show units | off | Adds `m` to the X axis and your elevation unit to the Y axis, plus units in the tooltips, footer, table and CSV headings. |
 | Elevation unit | `m` | Label used when units are shown, e.g. `m AHD`, `ft`. |
 | Slope unit | % | Average slope in % or m/m. |
+| Keep the rasters when the dock is closed | on | On: closing the dock clears the plot but keeps the raster list, the slope layer and 3D options until the project is closed. Off: closing the dock clears everything, so it reopens empty. |
 
-Settings, the inspection mode and the sampling mode are remembered between sessions. The
-raster list, the line and the plot are not: closing the dock clears them.
+Settings, the inspection mode and the sampling mode are remembered between sessions. The line
+and the plot are not: closing the dock clears them. The raster list is kept while the project
+is open (see above), never saved in the project or between QGIS sessions.
 
 ## Rasters, CRSs and accuracy
 
@@ -446,6 +559,21 @@ How Profile Plot keeps the plot instant:
 The 10 km mock-up above (1 m DEM plus a 5 m flood surface) took about 65 ms to the first plot
 and 90 ms to all native values.
 
+**3D Plot** on the same 1 m DEM (10.4 km × 2.6 km, 27 million cells), measured the same way:
+
+| Area | Grid | Reading (first time / again) |
+|---|---|---|
+| 300 m × 200 m | 300 × 200 at 1 m (the DEM's own cells) | 11 ms again (the very first read includes opening the file) |
+| 9 km × 2.4 km, concave | 1,061 × 283 at 8.5 m (300,000-point cap) | 200 ms / 13 ms |
+| the screenshot above: DEM and flood surface, 3 km | 754 × 399 at 4.6 m | 309 ms / 47 ms |
+
+The browser drew that screenshot (255,778 points, about 600,000 triangles) in 0.7 s with
+software rendering and no graphics card; a laptop GPU is faster.
+
+**Map** in the test area (two local vector layers): QGIS drew the 499 × 300 px map in about
+0.02 s, and it showed in the browser about 0.7 s after the tick, most of that the viewer's
+half-second wait before asking again. Online layers take longer, mostly fetching tiles.
+
 ## Troubleshooting
 
 | You see | Why / what to do |
@@ -460,12 +588,23 @@ and 90 ms to all native values.
 | *Cannot read this raster* | The source isn't readable. Check the file path or connection in the layer's properties. |
 | Shortcut does nothing | Assign it first (see [Assign your shortcut](#assign-your-shortcut)), or check for a clash in *Keyboard Shortcuts*. |
 | `Couldn't load plugin 'profile-plot/profile_plot'` / `No module named 'profile-plot/profile_plot'` | An older copy of this repository, from when the plugin sat in a subfolder, was installed. Close QGIS and delete the folder `profile-plot` from `…\QGIS3\profiles\default\python\plugins`. Then install again using one of the methods in [Install](#install). |
+| 3D Plot: the browser does not open | QGIS shows the address in the message bar: copy it into your browser. |
+| 3D Plot: *could not start 3D graphics (WebGL)* | Use a current Chrome, Edge or Firefox, with hardware acceleration on. |
+| 3D Plot: *Could not load the 3D surface from QGIS* after reloading the tab | The dock was closed, or QGIS restarted. Draw the area again. |
+| 3D Plot: long raster names | The panel in the browser shows each name in full, wrapped over two lines if needed. |
+| 3D Plot, Map: *No layers are shown on the QGIS map apart from the rasters in this 3D view* | Map draws your other layers only. Turn on a street map, aerial photo or other layer in QGIS, then tick **Map** again. |
+| 3D Plot, Map: a layer I just turned on is missing | The map is a snapshot. Untick and tick **Map** to have QGIS draw it again. |
+| 3D Plot, Map: *This 3D view is out of date* | You drew a newer area since this tab opened. Reload the tab. |
+| 3D Plot, Map: *Could not reach QGIS* | The dock was closed, or QGIS was closed. Draw the area again. |
+| 3D Plot, Map: the map is blurry | A large area gets coarser map pixels (at most 4096 across). Draw a smaller area. |
+| 3D Plot looks coarse | A large area is resampled to keep about 300,000 points per surface. Draw a smaller area to see finer detail. |
 | Plugin Manager says the version is older | You installed a test build with a higher number. Uninstall Profile Plot, then install the ZIP. Your settings are kept. |
 
 ## Development
 
 ```bash
-# unit tests (tests/) + headless QGIS tests (tests/qgis/, needs the QGIS Python bindings)
+# unit tests (tests/) + headless QGIS tests (tests/qgis/, needs the QGIS Python bindings);
+# the 3D browser test also needs Node.js with the playwright package, otherwise it is skipped
 QT_QPA_PLATFORM=offscreen python3 -m pytest tests
 
 # speed benchmark (writes ~1 GB of 1 cm test rasters to OUT_DIR)
@@ -474,6 +613,7 @@ QT_QPA_PLATFORM=offscreen python3 scripts/benchmark.py /tmp/pp-bench
 # screenshots for this README
 QT_QPA_PLATFORM=offscreen python3 scripts/screenshot.py /tmp/pp-shots
 QT_QPA_PLATFORM=offscreen python3 scripts/mockup_10km.py /tmp/pp-10km
+QT_QPA_PLATFORM=offscreen python3 scripts/screenshot_3d.py /tmp/pp-10km   # needs Node + playwright
 
 # installable ZIP in dist/
 python3 scripts/package.py
@@ -495,6 +635,7 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 | `core/assembly.py` | Joins pieces into profiles; grade; table rows |
 | `core/geometry.py` | CRS choice, chainage, densified pixel-space pieces |
 | `core/export.py` | Temporary layer export and the CSV writer |
+| `core/surface.py` | 3D Plot: reads the rasters inside the area onto one grid (point cap, polygon mask, float32) and lays out the Map image |
 | `core/settings.py` | Stored preferences |
 | `core/compat.py` | Small helpers so one code base runs on Qt5 and Qt6 |
 | `ui/dock.py` | The dock: toolbar, raster panel, plot, footer, table tab |
@@ -503,9 +644,12 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 | `ui/raster_list.py` | Raster table, colour boxes, slope selector, Add raster dialog |
 | `ui/table_view.py` | Table tab |
 | `ui/settings_dialog.py` | The settings dialog |
+| `ui/surface3d.py` | 3D Plot: 3D options dialog, area tool, background task, opening the browser, drawing the Map image |
+| `ui/viewer_server.py` | The tiny local web server for the 3D view and its Map image (127.0.0.1, random key, no threads) |
+| `viewer/` | The 3D page (`index.html`, `viewer.js`) and three.js in `viewer/lib/three/` |
 | `ui/icons.py`, `icons/` | Icons (QGIS theme icons where available) |
-| `scripts/` | `package.py` (plugin ZIP), `benchmark.py`, `screenshot.py`, `mockup_10km.py` |
-| `tests/` | Unit tests; `tests/qgis/` holds the headless QGIS tests and their harness |
+| `scripts/` | `package.py` (plugin ZIP), `benchmark.py`, `screenshot.py`, `mockup_10km.py`, `screenshot_3d.py` |
+| `tests/` | Unit tests; `tests/qgis/` holds the headless QGIS tests and their harness; `tests/browser/` the 3D browser checks |
 | `docs/images/` | Screenshots used in this README |
 
 ### What the tests cover
@@ -520,14 +664,34 @@ The layout follows the usual QGIS plugin repository shape: the root is the plugi
 * Settings, colours, tooltips, image export and the map marker, driven by real mouse events.
 * Snapping with a real layer and project snapping setup, on and off independently of QGIS's own
   snapping button.
-* Measuring with real mouse and keyboard events: curve snap, Shift, finish, undo, clear, pan.
+* Measuring with real mouse and keyboard events: curve snap, Shift, finish, undo, clear, pan;
+  the measure crosshair (free, snapped to the nearest point of a curve on a steep bank, Shift,
+  the guides drawn, a click adding exactly the crosshair's point).
 * Crosshair always on a line, Hover markers in the plot and on the map (add, renumber on remove, clear,
   export, cleared by a new line and by closing the dock), and pointer moves staying under 16 ms
   with 50 markers.
 * Hover and crosshair staying where the pointer left the plot, through zooms, and cleared by Esc,
   Measure and a new line.
-* The plugin ZIP layout, the own toolbar, and the reset when the dock is closed.
+* 3D Plot: the grid size and point cap, the polygon mask (concave, holes, partly outside the
+  raster) against a point-by-point check, no-data, packing; 3D options (terrain drop-down,
+  terrain read first for every area, cancel keeps the choice, rasters added later shown); the
+  real flow straight to the area tool (undo, too few corners, Esc, previous tool restored) and
+  the background read;
+  a DEM in another CRS with a no-data hole; the local server's routes and refusals; closing the
+  dock mid-read; and the page itself in headless Chromium (loads, no errors, starts at 4.5×,
+  zoom to full extent keeps every corner on screen).
+* 3D Map: the image layout (square pixels covering the mesh, the 4096 px cap, the 0.1 m floor);
+  the map route (nothing drawn until asked, 202 while drawing, the JPEG, out-of-date, no-layer
+  and closed-dock replies); a red street drawn on the QGIS map lying on the DEM's kerb in the
+  image, in the heights and seen from above in the browser, also with the DEM in another CRS;
+  and the tick box in headless Chromium (tick, untick, no layers, the last map at once then the
+  new one, rapid toggling, an out-of-date tab, the dock closed while QGIS draws).
+* The plugin ZIP layout, the own toolbar, closing the dock (rasters, slope layer and 3D options
+  kept by default, everything cleared with the setting off) and closing the project.
 
 ## License
 
 GPL-3.0, see [LICENSE](LICENSE).
+
+The 3D view uses [three.js](https://threejs.org) 0.186.1, included unmodified in
+`viewer/lib/three/` under the MIT licence (`viewer/lib/three/LICENSE`).
